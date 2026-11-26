@@ -123,6 +123,12 @@ Planned rule: the price is read from the meta tag; if it differs from the visibl
 
 This table fixes only which products are tracked. Index weights are decided separately (index view). A product is replaced only by team agreement, because the index compares the same product over time.
 
+## Collection Code (raw-only)
+
+The collector is `src/connectors/static_site.py` (`StaticSiteConnector`, source name `static_site`). It requests the 15 basket product pages once per run, waits 2 seconds between requests, sends the `EcoPlatformBot/1.0 (student project)` user agent, stops immediately on HTTP 403 or 429, and never retries inside the code (retries belong to the Airflow task).
+
+It saves every page untouched into `raw.html_pages` through `src/common/raw_store.py`. Parsing and cleaning are separate tasks (3.1 onwards), so `parse()` returns no rows for now. Offline tests: `python -m pytest tests/test_static_site.py`.
+
 ## Known Limits
 
 1. Branch not selected: the site header shows "Choose Branch" and we do not select one, so prices are the default list. The site's terms say the range and prices may differ by delivery location.
