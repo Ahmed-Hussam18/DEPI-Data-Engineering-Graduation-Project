@@ -101,3 +101,5 @@ erDiagram
 - `dim_currency` is unique on `(code, kind, COALESCE(karat, 0))`.
 - `dim_product` has a unique partial index on `product_id WHERE is_current`.
 - `basket_weights` is the basket of the price index (read by `serving.v_basket_index`). Its `product_id` matches `dim_product.product_id` by value only, with no foreign key, because `product_id` is not unique in `dim_product` (SCD2 keeps one row per version). The view divides the weights by their total. It is a new table, not in checklist section 6.
+- `basket_weights` is seeded by `sql/46_basket_weights_seed.sql` with the 15 products of `docs/sources.md` (equal weights).
+- `old_price` (price before a discount) exists only in `staging.prices_clean`. `fact_price.price` is always the price actually paid.
