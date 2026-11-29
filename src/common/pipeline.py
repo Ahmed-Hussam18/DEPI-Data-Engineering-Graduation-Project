@@ -9,6 +9,7 @@ Every run is written to ops.* through src/common/ops_log.py.
 A task that fails for good (after its retries) marks the run as 'failed'.
 """
 
+import inspect
 import itertools
 import logging
 from datetime import timedelta
@@ -29,6 +30,25 @@ SQL_LOAD_DIR = Path("/opt/airflow/sql/load")   # ./sql is mounted at /opt/airflo
 
 def _run_id(ti):
     return ti.xcom_pull(task_ids="start_run")
+
+
+def _call_staging(staging_fn, run_id):
+    """Call the staging function, passing run_id only if it accepts it.
+
+    Keeps old connectors working (staging_fn() with no args) while letting
+    new ones (e.g. load_static_site_staging(run_id=None)) log rejected rows
+    to ops.records_rejected linked to this run.
+    """
+    try:
+        params = inspect.signature(staging_fn).parameters
+    except (TypeError, ValueError):      # builtins / callables without a signature
+        return staging_fn()
+    accepts_run_id = "run_id" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+    if accepts_run_id:
+        return staging_fn(run_id=run_id)
+    return staging_fn()
 
 
 def _on_failure(context):
@@ -55,9 +75,10 @@ def make_source_dag(dag_id, source, connector_cls, staging_fn, staging_table,
         log.info("Extracted source=%s valid=%d rejected=%d", source, len(valid), len(rejected))
         return {"valid": len(valid), "rejected": len(rejected)}
 
-    def transform():
-        written = staging_fn()                                # rebuild staging from raw
-        log.info("Transformed source=%s rows=%s", source, written)
+    def transform(ti):
+        run_id = _run_id(ti)
+        written = _call_staging(staging_fn, run_id)           # rebuild staging from raw
+        log.info("Transformed source=%s run_id=%s rows=%s", source, run_id, written)
 
     def quality_gate(ti):
         """Critical checks BEFORE load. A failed critical check stops the DAG."""
