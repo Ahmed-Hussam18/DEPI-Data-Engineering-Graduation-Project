@@ -3,3 +3,4 @@
 openpyxl
 tzdata
 xlrd
+beautifulsoup4
