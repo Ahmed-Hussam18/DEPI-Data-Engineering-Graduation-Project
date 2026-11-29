@@ -113,4 +113,16 @@ File `65` was written by R1 (tasks 6.4 and 6.5) and reviewed and merged by R3.
 
 ## Verified on real data
 
-TODO (R3, after R2's scraper and `load_prices` have run on real prices): record here the first real `serving.v_basket_index` values (base date, number of days, `products_missing`) and a check of the ops views on real pipeline runs.
+### Prices and basket index (R2 Metro sample, 2026-11-26)
+
+Checked in Docker from an empty database with R2's sample in `samples/r2_to_r3/` (15 products, 14 prices):
+
+- The two CSV files load into `staging.products` and `staging.prices_clean` without any change (15 and 14 rows).
+- `sql/load/load_prices.sql` gives 15 current products and 14 rows in `fact_price`, with 0 NULL prices. `serving.v_latest_prices` shows 14 rows.
+- Running the load a second time creates no new SCD2 rows and `fact_price` stays at 14 rows (idempotent).
+- Product 1671 was out of stock, so it has no price row. Until all 15 basket products have a price, `serving.v_basket_index` returns no rows.
+- With a temporary price for 1671 (rolled back afterwards) the view returns `index_value = 100.00`, `products_count = 15`, `products_missing = 0`, `base_date = 2026-11-26`.
+
+### Still to verify
+
+TODO (R3): the index over several days of real prices, and the ops views (`v_pipeline_status`, `v_quality_summary`, `v_rejected_summary`) on real pipeline runs from R4's DAGs.
