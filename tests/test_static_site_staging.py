@@ -29,10 +29,13 @@ def sample_html():
 
 
 def minimal_html(item_id="6565", name="Test Product - 1Kg", price="32.5",
-                 before="37.5 LE", availability="in stock"):
+                 before="37.5 LE", availability="in stock",
+                 with_item_id=True):
+    id_meta = (f'<meta content="{item_id}" '
+               f'property="product:retailer_item_id"/>\n    '
+               if with_item_id else "")
     return f"""<html><head>
-    <meta content="{item_id}" property="product:retailer_item_id"/>
-    <meta content="{name}" property="og:title"/>
+    {id_meta}<meta content="{name}" property="og:title"/>
     <meta content="{price}" property="product:price:amount"/>
     <meta content="EGP" property="product:price:currency"/>
     <meta content="{availability}" property="product:availability"/>
@@ -307,6 +310,23 @@ def test_loader_empty_raw_clears_prices_and_writes_nothing(monkeypatch):
     assert "DELETE FROM staging.prices_clean WHERE source = 'static_site'" in sqls
     assert not any(s.startswith("INSERT_MANY") for s in sqls)
     assert not any("staging.products" in s and "DELETE" in s for s in sqls)
+
+
+def test_loader_derives_product_id_from_url(monkeypatch):
+    """Raw-like input: URL carries /6565, the HTML has no retailer_item_id
+    meta and the page dict has no product_id (tasks 3.9 + 24.3 Phase 1)."""
+    html = minimal_html(with_item_id=False)
+    rows = [("https://www.metro-markets.com/product/Al-Doha-Flour/6565", 200,
+             html, datetime(2026, 11, 29, 6, 0))]
+    conn = make_loader_env(monkeypatch, rows)
+    written = load_static_site_staging()
+    assert written == 1
+    inserts = [(s, r) for s, r in conn.log if s.startswith("INSERT_MANY")]
+    _product_sql, product_rows = inserts[0]
+    _price_sql, price_rows = inserts[1]
+    assert product_rows == [("6565", "Test Product - 1Kg", None, "kg")]
+    assert price_rows[0][0] == "6565"  # staging rows keyed by the URL id
+    assert "staging.products" in _product_sql
 
 
 def test_loader_logs_rejections_only_with_run_id(monkeypatch):

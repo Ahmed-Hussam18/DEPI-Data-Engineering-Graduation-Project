@@ -18,7 +18,7 @@ SAMPLE = os.path.join(os.path.dirname(__file__), "samples",
 FIXED_TIME = "2026-11-29T06:00:00+02:00"
 ROW_KEYS = {"source", "product_id", "product_name", "category", "unit",
             "quantity", "unit_price", "price", "old_price", "old_price_raw",
-            "visible_price", "currency", "availability",
+            "visible_price", "visible_price_raw", "currency", "availability",
             "url", "http_status", "observed_at"}
 
 
@@ -427,6 +427,104 @@ def test_old_price_raw_never_reaches_staging():
     connector-internal provenance and must not leak into prices_clean."""
     from src.transform.static_site_staging import PRICE_COLUMNS
     assert "old_price_raw" not in PRICE_COLUMNS
+    assert "visible_price_raw" not in PRICE_COLUMNS
+
+
+# --------------------------------- product-id fallback chain (Stage 24.3)
+
+def test_meta_id_wins_over_everything():
+    row = parse_html(item_id="6565")
+    assert row["product_id"] == "6565"
+
+
+def test_page_id_used_when_meta_absent():
+    html = html_with().replace(
+        '<meta content="6565" property="product:retailer_item_id"/>\n    ', "")
+    connector = StaticSiteConnector(session=FakeSession({}))
+    row = connector.parse(sample_page(html=html, product_id="6565"))[0]
+    assert row["product_id"] == "6565"
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://www.metro-markets.com/product/Any-Slug/6565", "6565"),
+    ("https://www.metro-markets.com/product/Any-Slug/6565/", "6565"),
+    ("https://www.metro-markets.com/product/Any-Slug/6565?src=web", "6565"),
+])
+def test_url_id_used_when_meta_and_page_id_absent(url, expected):
+    html = html_with().replace(
+        '<meta content="6565" property="product:retailer_item_id"/>\n    ', "")
+    connector = StaticSiteConnector(session=FakeSession({}))
+    row = connector.parse(sample_page(html=html, url=url))[0]
+    assert row["product_id"] == expected
+
+
+def test_no_id_anywhere_is_rejected():
+    html = html_with().replace(
+        '<meta content="6565" property="product:retailer_item_id"/>\n    ', "")
+    connector = StaticSiteConnector(session=FakeSession({}))
+    row = connector.parse(sample_page(
+        html=html, url="https://www.metro-markets.com/product/no-id-page",
+        product_id=None))[0]
+    assert row["product_id"] is None
+    valid, rejected = connector.validate([row])
+    assert valid == []
+    assert "product_id" in rejected[0]["reason"]
+
+
+def test_url_with_query_string_mismatch_is_caught():
+    row = dict(parse_html(), url="https://www.metro-markets.com/product/X/6565?x=1",
+               product_id="9999")
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == []
+    assert "does not match" in rejected[0]["reason"]
+
+
+# --------------------------------- visible-price raw fix (Stage 24.3)
+
+@pytest.mark.parametrize("bad", ["abc", "45.9x"])
+def test_malformed_visible_price_is_rejected(bad):
+    row = parse_html(visible=bad)
+    assert row["visible_price"] is None and row["visible_price_raw"] == bad
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == []
+    assert "visible price is not a number" in rejected[0]["reason"]
+    assert bad in rejected[0]["reason"]
+
+
+@pytest.mark.parametrize("empty", ["", "   "])
+def test_empty_visible_price_keeps_backward_behavior(empty):
+    row = parse_html(visible=empty)
+    assert row["visible_price"] is None and row["visible_price_raw"] is None
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == [row] and rejected == []
+
+
+def test_missing_after_element_keeps_backward_behavior():
+    html = html_with().replace('<p class="after"> 32.5  LE</p>\n    ', "")
+    connector = StaticSiteConnector(session=FakeSession({}))
+    row = connector.parse(sample_page(html=html))[0]
+    assert row["visible_price"] is None and row["visible_price_raw"] is None
+    valid, rejected = connector.validate([row])
+    assert valid == [row] and rejected == []
+
+
+def test_matching_visible_price_is_accepted():
+    row = parse_html(meta_price="32.5", visible=" 32.5  LE")
+    assert row["price"] == 32.5 and row["visible_price"] == 32.5
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == [row] and rejected == []
+
+
+def test_mismatching_visible_price_still_rejected():
+    row = parse_html(meta_price="32.5", visible=" 40  LE")
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == []
+    assert "32.5" in rejected[0]["reason"] and "40.0" in rejected[0]["reason"]
 
 
 # ------------------------------------------------------- run() integration

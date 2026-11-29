@@ -22,6 +22,13 @@ Parser rules (docs/sources.md, "Page Structure Used by the Parser"):
                 (old_price = None, accepted); a malformed non-empty value is
                 kept in old_price_raw and rejected by validate() with the
                 raw text in the reason.
+  visible_price div.price p.after is ONLY a cross-check of the meta price
+                (never the stored value). A malformed non-empty text is kept
+                in visible_price_raw and rejected; missing/empty keeps the
+                existing behavior. Neither *_raw field reaches staging.
+  product_id    the meta id wins; then the fetched page id; then the
+                trailing numeric id of the URL (urlsplit, trailing slash and
+                query aware). Never derived from names or slugs.
   currency      <meta property="product:price:currency"> (EGP).
   availability  <meta property="product:availability">.
   unit / qty    parsed from the product name only when the pattern is
@@ -33,9 +40,9 @@ on HTTP 403 / 429 (no retry inside the code; retries belong to the Airflow
 task). Network problems on one page are recorded in self.failed and the run
 continues with the next page.
 """
-import re
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -142,6 +149,20 @@ class StaticSiteConnector(BaseConnector):
                                       html=page["html"])
 
     @staticmethod
+    def _url_product_id(url):
+        """The trailing numeric id of a product URL, or None.
+
+        URL-aware (urlsplit): a trailing slash and a query string are both
+        handled; the id is only ever the numeric last path segment - never
+        derived from the product name or the slug.
+        """
+        if not url:
+            return None
+        path = urlsplit(str(url)).path.rstrip("/")
+        last = path.rsplit("/", 1)[-1]
+        return last if last.isdigit() else None
+
+    @staticmethod
     def _number(text):
         """Site price -> float via cleaning.to_number (task 3.3).
 
@@ -161,7 +182,9 @@ class StaticSiteConnector(BaseConnector):
             tag = soup.find("meta", attrs={"property": prop})
             return tag.get("content") if tag else None
 
-        product_id = meta("product:retailer_item_id") or page.get("product_id")
+        product_id = (meta("product:retailer_item_id")
+                      or page.get("product_id")
+                      or self._url_product_id(page.get("url")))
         name = meta("og:title")
         if not name:
             h5 = (soup.select_one(".product-details h5")
@@ -170,6 +193,7 @@ class StaticSiteConnector(BaseConnector):
         categories = [a.get_text(strip=True) for a in
                       soup.select("nav[aria-label='breadcrumb'] a[href*='/category']")]
         after = soup.select_one("div.price p.after")
+        after_text = after.get_text(strip=True) if after else None
         before = soup.select_one("div.price p.before")
         # Keep the raw old-price text: an absent or empty element means "no
         # discount" (old_price = None), but a malformed non-empty value must
@@ -192,7 +216,8 @@ class StaticSiteConnector(BaseConnector):
             "price": price,
             "old_price": self._number(before_text),
             "old_price_raw": before_text or None,
-            "visible_price": self._number(after.get_text() if after else None),
+            "visible_price": self._number(after_text),
+            "visible_price_raw": after_text or None,
             "currency": meta("product:price:currency"),
             "availability": meta("product:availability"),
             "url": page.get("url"),
@@ -215,11 +240,11 @@ class StaticSiteConnector(BaseConnector):
 
     def _url_id_mismatch(self, row):
         """Reason string when product_id disagrees with the id in its own URL."""
-        match = re.search(r"/(\d+)/?$", str(row.get("url") or ""))
-        if match and row.get("product_id") is not None \
-                and match.group(1) != str(row["product_id"]):
+        url_id = self._url_product_id(row.get("url"))
+        if url_id and row.get("product_id") is not None \
+                and url_id != str(row["product_id"]):
             return (f"product_id {row['product_id']} does not match "
-                    f"id {match.group(1)} in the url")
+                    f"id {url_id} in the url")
         return None
 
     @staticmethod
@@ -234,7 +259,9 @@ class StaticSiteConnector(BaseConnector):
         None, or (for text) it is an empty/whitespace-only string. `price`
         keeps its own dedicated numeric checks and reasons; optional fields
         (category, old_price, unit, quantity, unit_price, availability,
-        visible_price, http_status, url) are not required.
+        visible_price, http_status, url) are not required, and the internal
+        provenance fields old_price_raw / visible_price_raw are never
+        required either.
         """
         valid, rejected = [], []
         for r in rows:
@@ -262,6 +289,11 @@ class StaticSiteConnector(BaseConnector):
                 continue
             if r.get("old_price") is not None and r["old_price"] <= 0:
                 rejected.append(reject(r, f"old_price must be > 0, got {r['old_price']}"))
+                continue
+            if r.get("visible_price_raw") is not None \
+                    and r.get("visible_price") is None:
+                rejected.append(reject(
+                    r, f"visible price is not a number: {r['visible_price_raw']!r}"))
                 continue
             if self._price_mismatch(r):
                 rejected.append(reject(r, self._price_mismatch(r)))
