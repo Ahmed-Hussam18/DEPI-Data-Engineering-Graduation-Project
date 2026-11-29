@@ -134,7 +134,13 @@ This table fixes only which products are tracked. Index weights are decided sepa
 
 The collector is `src/connectors/static_site.py` (`StaticSiteConnector`, source name `static_site`). `fetch()` requests the 15 basket product pages once per run, waits 2 seconds between requests, sends the `EcoPlatformBot/1.0 (student project)` user agent, stops immediately on HTTP 403 or 429, and never retries inside the code (retries belong to the Airflow task). Raw HTML is saved untouched into `raw.html_pages` through `src/common/raw_store.py`.
 
-`parse()` extracts one structured row per page: `product_id` from `product:retailer_item_id` (falling back to the fetched page id), name from `og:title`, category from the deepest breadcrumb `/category` link, price from `product:price:amount` (the source of truth, cross-checked against the visible price), `old_price` from `div.price p.before` (a missing or empty element means no discount and stays NULL; a malformed non-empty value is rejected with an `old_price`-specific reason that quotes the raw source text), currency, availability, url, http_status and the fetch instant.
+`parse()` extracts one structured row per page. The `product_id` fallback order is: 1) the `product:retailer_item_id` meta tag; 2) the `product_id` of the fetched page (known during collection); 3) the trailing numeric ID of the URL path. URL parsing is query-string and trailing-slash aware (`urllib.parse.urlsplit`), and IDs are never derived from product names or slugs - with no valid ID anywhere the row is rejected.
+
+Prices: `product:price:amount` is the stored price source of truth. `div.price p.after` is used ONLY to cross-validate it: a non-empty malformed visible price is rejected with a reason that quotes the raw text, a valid mismatch between the two is rejected, and a missing or empty visible element keeps the existing optional cross-check behavior (the row is accepted).
+
+The internal fields `old_price_raw` and `visible_price_raw` keep the raw source text so `validate()` can quote it in rejection reasons; they never reach the staging tables - `staging.prices_clean` is filled from explicit columns only.
+
+Everything else comes straight from the page: name from `og:title`, category from the deepest breadcrumb `/category` link, `old_price` from `div.price p.before` (a missing or empty element means no discount and stays NULL; a malformed non-empty value is rejected with an `old_price`-specific reason that quotes the raw source text), currency, availability, url, http_status and the fetch instant.
 
 `validate()` rejects records whose required values are absent, None or blank, whose price is not a positive number, whose `old_price` is invalid, or whose meta price / visible price and product_id / URL id disagree. Every rejection carries a reason that maps onto `ops.records_rejected`.
 
