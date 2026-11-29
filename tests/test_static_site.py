@@ -1,4 +1,5 @@
 import os
+from datetime import datetime
 
 import pytest
 import requests
@@ -12,8 +13,12 @@ from src.connectors.static_site import (
 )
 
 HEADERS = StaticSiteConnector.HEADERS
-
-SAMPLES = os.path.join(os.path.dirname(__file__), "samples", "local")
+SAMPLE = os.path.join(os.path.dirname(__file__), "samples",
+                      "metro_product_excerpt.html")
+FIXED_TIME = "2026-11-29T06:00:00+02:00"
+ROW_KEYS = {"source", "product_id", "product_name", "category", "unit",
+            "price", "old_price", "visible_price", "currency", "availability",
+            "url", "http_status", "observed_at"}
 
 
 class FakeResponse:
@@ -46,7 +51,17 @@ class FakeSession:
 
 
 def ok_session():
-    pages = {e["url"]: {"status_code": 200, "text": f"<html>{e['url']}</html>"}
+    def page_html(entry):
+        pid = entry["product_id"]
+        return (f"<html><head>"
+                f'<meta content="{pid}" property="product:retailer_item_id"/>'
+                f'<meta content="Item {pid}" property="og:title"/>'
+                f'<meta content="10.5" property="product:price:amount"/>'
+                f'<meta content="EGP" property="product:price:currency"/>'
+                f'<meta content="in stock" property="product:availability"/>'
+                f"</head></html>")
+
+    pages = {e["url"]: {"status_code": 200, "text": page_html(e)}
              for e in BASKET}
     return FakeSession(pages)
 
@@ -56,6 +71,39 @@ def make_connector(session):
     connector = StaticSiteConnector(session=session, sleep=sleeps.append)
     return connector, sleeps
 
+
+def sample_page(**overrides):
+    """One fetched-page dict built from the saved product excerpt (6565)."""
+    with open(SAMPLE, encoding="utf-8") as f:
+        page = {"product_id": "6565",
+                "url": f"{BASE_URL}/product/Al-Doha-Fine-Flour---1Kg/6565",
+                "http_status": 200, "html": f.read(),
+                "fetched_at": FIXED_TIME}
+    page.update(overrides)
+    return page
+
+
+def html_with(meta_price="32.5", visible=" 32.5  LE", before="37.5 LE",
+              item_id="6565"):
+    """Small synthetic product page for edge cases."""
+    return f"""<html><head>
+    <meta content="{item_id}" property="product:retailer_item_id"/>
+    <meta content="Test Product - 1Kg" property="og:title"/>
+    <meta content="{meta_price}" property="product:price:amount"/>
+    <meta content="EGP" property="product:price:currency"/>
+    <meta content="in stock" property="product:availability"/>
+    </head><body><div class="price">
+    <p class="after">{visible}</p>
+    <p class="before">{before}</p>
+    </div></body></html>"""
+
+
+def parse_html(**kwargs):
+    connector = StaticSiteConnector(session=FakeSession({}))
+    return connector.parse(sample_page(html=html_with(**kwargs)))[0]
+
+
+# ------------------------------------------------------------- fetch (2.6/2.7)
 
 def test_basket_integrity():
     assert len(BASKET) == 15
@@ -81,7 +129,9 @@ def test_fetch_visits_basket_in_order():
         assert timeout == TIMEOUT_SECONDS
     assert len(pages) == 15
     for page in pages:
-        assert set(page) == {"product_id", "url", "http_status", "html"}
+        assert set(page) == {"product_id", "url", "http_status", "html",
+                             "fetched_at"}
+        assert page["fetched_at"]
 
 
 def test_fetch_sleeps_between_requests():
@@ -133,6 +183,128 @@ def test_404_page_is_kept_as_collected():
     assert by_id[BASKET[9]["product_id"]]["http_status"] == 404
 
 
+# --------------------------------------------------- parser (3.1)
+
+def test_parse_valid_product_page():
+    connector = StaticSiteConnector(session=FakeSession({}))
+    rows = connector.parse([sample_page()])
+    assert len(rows) == 1
+    row = rows[0]
+    assert set(row) == ROW_KEYS
+    assert row["product_id"] == "6565"
+    assert row["product_name"] == "Al Doha Fine Flour - 1Kg"
+    assert row["category"] == "All Purpose"
+    assert row["price"] == 32.5
+    assert row["old_price"] == 37.5
+    assert row["currency"] == "EGP"
+    assert row["availability"] == "in stock"
+    assert row["unit"] is None
+    assert row["source"] == "static_site"
+    assert row["url"].endswith("/6565")
+    assert row["http_status"] == 200
+    assert row["observed_at"] == FIXED_TIME
+
+
+def test_parse_old_price_absent_is_none():
+    row = parse_html(before="")
+    assert row["old_price"] is None
+    row = parse_html(before="   ")
+    assert row["old_price"] is None
+
+
+def test_parse_multiple_pages():
+    connector = StaticSiteConnector(session=FakeSession({}))
+    rows = connector.parse([
+        sample_page(),
+        sample_page(product_id="4408",
+                    url=f"{BASE_URL}/product/X/4408",
+                    html=html_with(item_id="4408")),
+    ])
+    assert [r["product_id"] for r in rows] == ["6565", "4408"]
+
+
+# ------------------------------------------------- validation (3.2)
+
+def test_validate_accepts_the_sample_row():
+    connector = StaticSiteConnector(session=FakeSession({}))
+    row = connector.parse([sample_page()])[0]
+    valid, rejected = connector.validate([row])
+    assert valid == [row] and rejected == []
+
+
+def test_validate_rejects_missing_required_fields():
+    connector = StaticSiteConnector(session=FakeSession({}))
+    empty = {"source": "static_site"}
+    valid, rejected = connector.validate([empty])
+    assert valid == []
+    reason = rejected[0]["reason"]
+    for field in ("product_id", "product_name", "price", "currency",
+                  "observed_at"):
+        assert field in reason
+    assert set(rejected[0]) == {"reason", "record"}
+    assert rejected[0]["record"] == empty
+
+
+@pytest.mark.parametrize("meta_price", ["abc", "", "32,5x"])
+def test_validate_rejects_malformed_price(meta_price):
+    row = parse_html(meta_price=meta_price)
+    assert row["price"] is None  # never silently zero
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == []
+    assert "price missing or not a number" in rejected[0]["reason"]
+
+
+@pytest.mark.parametrize("price", [0, -1, 0.0])
+def test_validate_rejects_non_positive_price(price):
+    connector = StaticSiteConnector(session=FakeSession({}))
+    row = {"source": "static_site", "product_id": "6565",
+           "product_name": "x", "price": price, "currency": "EGP",
+           "observed_at": FIXED_TIME}
+    valid, rejected = connector.validate([row])
+    assert valid == []
+    assert "price must be > 0" in rejected[0]["reason"]
+
+
+def test_validate_rejects_bad_old_price():
+    connector = StaticSiteConnector(session=FakeSession({}))
+    base = parse_html()
+    bad = [dict(base, old_price="x"), dict(base, old_price=0),
+           dict(base, old_price=-1)]
+    valid, rejected = connector.validate(bad)
+    assert valid == []
+    assert all("old_price" in r["reason"] for r in rejected)
+
+
+def test_validate_rejects_meta_visible_price_mismatch():
+    row = parse_html(meta_price="32.5", visible=" 40  LE")
+    assert row["price"] == 32.5 and row["visible_price"] == 40.0
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == []
+    reason = rejected[0]["reason"]
+    assert "32.5" in reason and "40.0" in reason
+
+
+def test_validate_rejects_product_id_url_mismatch():
+    row = parse_html(item_id="9999")  # meta id disagrees with the url id 6565
+    assert row["product_id"] == "9999"
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == []
+    assert "does not match" in rejected[0]["reason"]
+
+
+def test_validate_keeps_out_of_stock_row():
+    row = parse_html()  # availability is informational, not structural
+    row = dict(row, availability="out of stock")
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == [row] and rejected == []
+
+
+# ------------------------------------------------------- run() integration
+
 def test_store_raw_saves_every_page(monkeypatch):
     saved = []
 
@@ -153,14 +325,25 @@ def test_store_raw_saves_every_page(monkeypatch):
         assert row["url"] in {e["url"] for e in BASKET}
 
 
-def test_run_returns_no_rows_and_store_works(monkeypatch):
+def test_run_stores_parses_and_validates(monkeypatch):
     saved = []
     from src.common import raw_store
     monkeypatch.setattr(raw_store, "store_html_page",
                         lambda **kw: saved.append(kw))
 
     connector, _sleeps = make_connector(ok_session())
-    assert connector.run(store=False) == ([], [])
     valid, rejected = connector.run(store=True)
-    assert (valid, rejected) == ([], [])
-    assert len(saved) == 15
+    assert len(saved) == 15                       # raw saved first
+    assert len(valid) == 15 and rejected == []    # rows parsed from the pages
+    for row in valid:
+        assert row["source"] == "static_site"
+        assert set(row) == ROW_KEYS
+        assert datetime.fromisoformat(row["observed_at"])  # Cairo ISO stamp
+    again, rejected_again = connector.run(store=False)  # fresh fetch: new stamp
+    assert len(again) == 15 and rejected_again == []
+
+
+def test_sample_page_shape_matches_fetch_output():
+    """The saved sample must keep the exact keys fetch() produces."""
+    assert set(sample_page()) == {"product_id", "url", "http_status", "html",
+                                  "fetched_at"}
