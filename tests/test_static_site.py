@@ -532,9 +532,10 @@ def test_mismatching_visible_price_still_rejected():
 def test_store_raw_saves_every_page(monkeypatch):
     saved = []
 
-    def fake_store(source, url, http_status, html):
+    def fake_store(source, url, http_status, html, collected_at=None):
         saved.append({"source": source, "url": url,
-                      "http_status": http_status, "html": html})
+                      "http_status": http_status, "html": html,
+                      "collected_at": collected_at})
 
     from src.common import raw_store
     monkeypatch.setattr(raw_store, "store_html_page", fake_store)
@@ -543,10 +544,12 @@ def test_store_raw_saves_every_page(monkeypatch):
     pages = connector.fetch()
     connector.store_raw(pages)
     assert len(saved) == 15
-    for row in saved:
+    for row, page in zip(saved, pages):
         assert row["source"] == "static_site"
         assert row["http_status"] == 200
         assert row["url"] in {e["url"] for e in BASKET}
+        # each page's real fetch instant reaches raw_store as collected_at
+        assert row["collected_at"] == page["fetched_at"]
 
 
 def test_run_stores_parses_and_validates(monkeypatch):
@@ -558,6 +561,7 @@ def test_run_stores_parses_and_validates(monkeypatch):
     connector, _sleeps = make_connector(ok_session())
     valid, rejected = connector.run(store=True)
     assert len(saved) == 15                       # raw saved first
+    assert all(s["collected_at"] for s in saved)  # fetch instant reaches raw_store
     assert len(valid) == 15 and rejected == []    # rows parsed from the pages
     for row in valid:
         assert row["source"] == "static_site"

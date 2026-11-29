@@ -46,12 +46,25 @@ def store_api_response(source, endpoint, http_status, payload):
     )
 
 
-def store_html_page(source, url, http_status, html):
-    """Save an HTML page untouched (used by Role 2's scraper)."""
+def store_html_page(source, url, http_status, html, collected_at=None):
+    """Save an HTML page untouched (used by Role 2's scraper).
+
+    collected_at=None keeps the old behavior: the column is omitted from the
+    INSERT and PostgreSQL applies DEFAULT now(). When a timestamp is given
+    it is inserted explicitly, so the page's real fetch instant is preserved
+    instead of the insertion time (backward-compatible R1-approved
+    extension).
+    """
+    if collected_at is None:
+        return _insert(
+            "INSERT INTO raw.html_pages (source, url, http_status, html) "
+            "VALUES (%s, %s, %s, %s) RETURNING id",
+            (source, url, http_status, html),
+        )
     return _insert(
-        "INSERT INTO raw.html_pages (source, url, http_status, html) "
-        "VALUES (%s, %s, %s, %s) RETURNING id",
-        (source, url, http_status, html),
+        "INSERT INTO raw.html_pages (source, url, http_status, html, "
+        "collected_at) VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (source, url, http_status, html, collected_at),
     )
 
 

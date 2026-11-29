@@ -210,6 +210,41 @@ def test_raw_store_writes_one_row_and_closes_connection(monkeypatch):
     assert "raw.files" in conn.log[-1][0]
 
 
+def test_store_html_page_with_explicit_collected_at(monkeypatch):
+    """The page's real fetch instant is persisted instead of DB now()."""
+    pytest.importorskip("psycopg2")
+    from datetime import UTC, datetime
+
+    from src.common import raw_store
+
+    conn = FakeConn()
+    monkeypatch.setattr(raw_store, "_connect", lambda: conn)
+    ts = datetime(2026, 11, 29, 7, 0, tzinfo=UTC)
+    new_id = raw_store.store_html_page("static_site", "http://x/p/1", 200,
+                                       "<html/>", collected_at=ts)
+    assert new_id == 42 and conn.closed
+    sql, params = conn.log[0]
+    assert "INSERT INTO raw.html_pages" in sql
+    assert "collected_at" in sql
+    assert params == ("static_site", "http://x/p/1", 200, "<html/>", ts)
+
+
+def test_store_html_page_without_collected_at_keeps_default_now(monkeypatch):
+    """Omitting the argument omits the column: PostgreSQL DEFAULT now() applies."""
+    pytest.importorskip("psycopg2")
+    from src.common import raw_store
+
+    conn = FakeConn()
+    monkeypatch.setattr(raw_store, "_connect", lambda: conn)
+    new_id = raw_store.store_html_page("static_site", "http://x/p/2", 200,
+                                       "<html/>")
+    assert new_id == 42
+    sql, params = conn.log[0]
+    assert "INSERT INTO raw.html_pages (source, url, http_status, html) " in sql
+    assert "collected_at" not in sql
+    assert params == ("static_site", "http://x/p/2", 200, "<html/>")
+
+
 def test_official_staging_loader_returns_zero_without_a_file(monkeypatch):
     pytest.importorskip("psycopg2")
     from src.common import raw_store

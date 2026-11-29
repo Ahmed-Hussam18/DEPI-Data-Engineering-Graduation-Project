@@ -140,13 +140,16 @@ class StaticSiteConnector(BaseConnector):
         return pages
 
     def store_raw(self, raw):
-        """Save every fetched page untouched in raw.html_pages."""
+        """Save every fetched page untouched in raw.html_pages, keeping each
+        page's original fetch instant as collected_at (falls back to the
+        database DEFAULT now() when a page has no fetched_at)."""
         from src.common import raw_store
 
         for page in raw:
             raw_store.store_html_page(source=self.name, url=page["url"],
                                       http_status=page["http_status"],
-                                      html=page["html"])
+                                      html=page["html"],
+                                      collected_at=page.get("fetched_at"))
 
     @staticmethod
     def _url_product_id(url):
