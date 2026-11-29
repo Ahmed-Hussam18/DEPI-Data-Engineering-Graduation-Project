@@ -166,7 +166,8 @@ def test_build_rejects_malformed_page_without_crashing():
     prices, _products, rejected, _skipped = build_static_site_staging(
         [page("<html>no metadata</html>"), page(minimal_html())])
     assert len(rejected) == 1
-    assert "price missing or not a number" in rejected[0]["reason"]
+    # blank required values (product_id / product_name / currency) are rejected
+    assert "missing value(s)" in rejected[0]["reason"]
     assert rejected[0]["record"]["url"] == \
         "https://www.metro-markets.com/product/X/6565"
     assert len(prices) == 1  # the good page survived

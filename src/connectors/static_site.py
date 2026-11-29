@@ -214,25 +214,48 @@ class StaticSiteConnector(BaseConnector):
                     f"id {match.group(1)} in the url")
         return None
 
+    @staticmethod
+    def _blank(value):
+        """True when a required textual value is absent or empty/whitespace."""
+        return value is None or (isinstance(value, str) and not value.strip())
+
     def validate(self, rows):
-        """Structural validation only (task 3.2). Returns (valid, rejected)."""
+        """Structural validation only (task 3.2). Returns (valid, rejected).
+
+        A required field is rejected when its key is absent, its value is
+        None, or (for text) it is an empty/whitespace-only string. `price`
+        keeps its own dedicated numeric checks and reasons; optional fields
+        (category, old_price, unit, quantity, unit_price, availability,
+        visible_price, http_status, url) are not required.
+        """
         valid, rejected = [], []
         for r in rows:
             missing = [k for k in REQUIRED if k not in r]
             if missing:
                 rejected.append(reject(r, f"missing field(s): {', '.join(missing)}"))
-            elif not is_number(r["price"]):
+                continue
+            blank = [k for k in REQUIRED
+                     if k != "price" and self._blank(r[k])]
+            if blank:
+                rejected.append(reject(r, f"missing value(s): {', '.join(blank)}"))
+                continue
+            if not is_number(r["price"]):
                 rejected.append(reject(r, f"price missing or not a number: {r['price']!r}"))
-            elif r["price"] <= 0:
+                continue
+            if r["price"] <= 0:
                 rejected.append(reject(r, f"price must be > 0, got {r['price']}"))
-            elif r.get("old_price") is not None and not is_number(r["old_price"]):
+                continue
+            if r.get("old_price") is not None and not is_number(r["old_price"]):
                 rejected.append(reject(r, f"old_price missing or not a number: {r['old_price']!r}"))
-            elif r.get("old_price") is not None and r["old_price"] <= 0:
+                continue
+            if r.get("old_price") is not None and r["old_price"] <= 0:
                 rejected.append(reject(r, f"old_price must be > 0, got {r['old_price']}"))
-            elif self._price_mismatch(r):
+                continue
+            if self._price_mismatch(r):
                 rejected.append(reject(r, self._price_mismatch(r)))
-            elif self._url_id_mismatch(r):
+                continue
+            if self._url_id_mismatch(r):
                 rejected.append(reject(r, self._url_id_mismatch(r)))
-            else:
-                valid.append(r)
+                continue
+            valid.append(r)
         return valid, rejected

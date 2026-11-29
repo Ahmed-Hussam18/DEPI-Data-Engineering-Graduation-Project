@@ -330,6 +330,35 @@ def test_validate_keeps_out_of_stock_row():
     assert valid == [row] and rejected == []
 
 
+REQUIRED_FIELDS = ("source", "product_id", "product_name", "currency",
+                   "observed_at")
+
+
+@pytest.mark.parametrize("field", REQUIRED_FIELDS)
+@pytest.mark.parametrize("bad", [None, "", "   "])
+def test_validate_rejects_blank_required_values(field, bad):
+    """Stage 22.6.1 fix: absent, None and blank required values are rejected.
+
+    parse() always produces every key (None when a meta tag is missing), so a
+    presence-only check would let such rows through.
+    """
+    row = dict(parse_html(), **{field: bad})
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == []
+    assert field in rejected[0]["reason"]
+    assert set(rejected[0]) == {"reason", "record"}
+
+
+def test_validate_price_reasons_unchanged():
+    """The dedicated price rejection reasons must not change with the fix."""
+    connector = StaticSiteConnector(session=FakeSession({}))
+    _valid, rejected = connector.validate([dict(parse_html(), price=None)])
+    assert "price missing or not a number: None" in rejected[0]["reason"]
+    _valid, rejected = connector.validate([dict(parse_html(), price=0)])
+    assert "price must be > 0, got 0" in rejected[0]["reason"]
+
+
 # ------------------------------------------------------- run() integration
 
 def test_store_raw_saves_every_page(monkeypatch):
