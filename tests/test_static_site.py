@@ -17,8 +17,9 @@ SAMPLE = os.path.join(os.path.dirname(__file__), "samples",
                       "metro_product_excerpt.html")
 FIXED_TIME = "2026-11-29T06:00:00+02:00"
 ROW_KEYS = {"source", "product_id", "product_name", "category", "unit",
-            "quantity", "unit_price", "price", "old_price", "visible_price",
-            "currency", "availability", "url", "http_status", "observed_at"}
+            "quantity", "unit_price", "price", "old_price", "old_price_raw",
+            "visible_price", "currency", "availability",
+            "url", "http_status", "observed_at"}
 
 
 class FakeResponse:
@@ -357,6 +358,75 @@ def test_validate_price_reasons_unchanged():
     assert "price missing or not a number: None" in rejected[0]["reason"]
     _valid, rejected = connector.validate([dict(parse_html(), price=0)])
     assert "price must be > 0, got 0" in rejected[0]["reason"]
+
+
+# ------------------------------------- malformed old-price handling (24.2)
+
+@pytest.mark.parametrize("bad", ["abc", "45.9x"])
+def test_malformed_old_price_text_is_rejected(bad):
+    """Real path: HTML -> parse() -> validate(). The raw text is kept in
+    old_price_raw so the reason shows the offending source value instead of
+    silently treating it as 'no discount'."""
+    row = parse_html(before=bad)
+    assert row["old_price"] is None and row["old_price_raw"] == bad
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == []
+    assert "old_price missing or not a number" in rejected[0]["reason"]
+    assert bad in rejected[0]["reason"]
+    assert set(rejected[0]) == {"reason", "record"}
+
+
+@pytest.mark.parametrize("empty", ["", "   "])
+def test_empty_old_price_means_no_discount(empty):
+    row = parse_html(before=empty)
+    assert row["old_price"] is None and row["old_price_raw"] is None
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == [row] and rejected == []
+
+
+def test_missing_old_price_element_means_no_discount():
+    html = """<html><head>
+    <meta content="6565" property="product:retailer_item_id"/>
+    <meta content="Test Product - 1Kg" property="og:title"/>
+    <meta content="32.5" property="product:price:amount"/>
+    <meta content="EGP" property="product:price:currency"/>
+    <meta content="in stock" property="product:availability"/>
+    </head><body><div class="price">
+    <p class="after"> 32.5  LE</p>
+    </div></body></html>"""
+    connector = StaticSiteConnector(session=FakeSession({}))
+    row = connector.parse(sample_page(html=html))[0]
+    assert row["old_price"] is None and row["old_price_raw"] is None
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == [row] and rejected == []
+
+
+def test_valid_old_price_is_accepted_and_keeps_raw():
+    row = parse_html(before="37.5 LE")
+    assert row["old_price"] == 37.5 and row["old_price_raw"] == "37.5 LE"
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == [row] and rejected == []
+
+
+@pytest.mark.parametrize("bad", ["0", "0 LE", "-2 LE"])
+def test_non_positive_old_price_is_rejected(bad):
+    row = parse_html(before=bad)
+    assert row["old_price"] is not None and row["old_price"] <= 0
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == []
+    assert "old_price must be > 0" in rejected[0]["reason"]
+
+
+def test_old_price_raw_never_reaches_staging():
+    """The staging builder maps explicit columns only: old_price_raw is
+    connector-internal provenance and must not leak into prices_clean."""
+    from src.transform.static_site_staging import PRICE_COLUMNS
+    assert "old_price_raw" not in PRICE_COLUMNS
 
 
 # ------------------------------------------------------- run() integration

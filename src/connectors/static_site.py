@@ -18,7 +18,10 @@ Parser rules (docs/sources.md, "Page Structure Used by the Parser"):
                 It is only cross-checked against div.price p.after, never
                 replaced by it.
   old_price     div.price p.before (the struck-through price before a
-                discount); empty when there is no discount.
+                discount). A missing or empty element means no discount
+                (old_price = None, accepted); a malformed non-empty value is
+                kept in old_price_raw and rejected by validate() with the
+                raw text in the reason.
   currency      <meta property="product:price:currency"> (EGP).
   availability  <meta property="product:availability">.
   unit / qty    parsed from the product name only when the pattern is
@@ -168,6 +171,10 @@ class StaticSiteConnector(BaseConnector):
                       soup.select("nav[aria-label='breadcrumb'] a[href*='/category']")]
         after = soup.select_one("div.price p.after")
         before = soup.select_one("div.price p.before")
+        # Keep the raw old-price text: an absent or empty element means "no
+        # discount" (old_price = None), but a malformed non-empty value must
+        # survive for validate() to reject it instead of silently dropping it.
+        before_text = before.get_text(strip=True) if before else None
         # Size lives only inside the name (docs/sources.md); unknown -> None.
         size = cleaning.parse_quantity(name)
         price = self._number(meta("product:price:amount"))
@@ -183,7 +190,8 @@ class StaticSiteConnector(BaseConnector):
             "quantity": float(size[1]) if size else None,
             "unit_price": float(unit_price) if unit_price is not None else None,
             "price": price,
-            "old_price": self._number(before.get_text() if before else None),
+            "old_price": self._number(before_text),
+            "old_price_raw": before_text or None,
             "visible_price": self._number(after.get_text() if after else None),
             "currency": meta("product:price:currency"),
             "availability": meta("product:availability"),
@@ -244,6 +252,10 @@ class StaticSiteConnector(BaseConnector):
                 continue
             if r["price"] <= 0:
                 rejected.append(reject(r, f"price must be > 0, got {r['price']}"))
+                continue
+            if r.get("old_price_raw") is not None and r.get("old_price") is None:
+                rejected.append(reject(
+                    r, f"old_price missing or not a number: {r['old_price_raw']!r}"))
                 continue
             if r.get("old_price") is not None and not is_number(r["old_price"]):
                 rejected.append(reject(r, f"old_price missing or not a number: {r['old_price']!r}"))
