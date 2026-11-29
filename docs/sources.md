@@ -106,7 +106,7 @@ Other candidates we did not choose: CAPMAS monthly bulletin (PDF, harder to pars
 | Brand | `product:brand` (unreliable: private-label items show "Private Label", the whole chicken shows "Fresh") |
 | Size / unit | Only inside the product name; product pages have no separate unit field |
 
-Planned rule: the price is read from the meta tag; if it differs from the visible price element, the record is a structural validation failure.
+Rule (implemented in `validate()`): the price is read from the meta tag; when it differs from the visible price element (`div.price p.after`), the record is a structural validation failure and is rejected with a reason.
 
 ## Fixed Basket (15 Products)
 
@@ -130,16 +130,26 @@ Planned rule: the price is read from the meta tag; if it differs from the visibl
 
 This table fixes only which products are tracked. Index weights are decided separately (index view). A product is replaced only by team agreement, because the index compares the same product over time.
 
-## Collection Code (raw-only)
+## Collection Code (fetch, parse, validate)
 
-The collector is `src/connectors/static_site.py` (`StaticSiteConnector`, source name `static_site`). It requests the 15 basket product pages once per run, waits 2 seconds between requests, sends the `EcoPlatformBot/1.0 (student project)` user agent, stops immediately on HTTP 403 or 429, and never retries inside the code (retries belong to the Airflow task).
+The collector is `src/connectors/static_site.py` (`StaticSiteConnector`, source name `static_site`). `fetch()` requests the 15 basket product pages once per run, waits 2 seconds between requests, sends the `EcoPlatformBot/1.0 (student project)` user agent, stops immediately on HTTP 403 or 429, and never retries inside the code (retries belong to the Airflow task). Raw HTML is saved untouched into `raw.html_pages` through `src/common/raw_store.py`.
 
-It saves every page untouched into `raw.html_pages` through `src/common/raw_store.py`. Parsing and cleaning are separate tasks (3.1 onwards), so `parse()` returns no rows for now. Offline tests: `python -m pytest tests/test_static_site.py`.
+`parse()` extracts one structured row per page: `product_id` from `product:retailer_item_id` (falling back to the fetched page id), name from `og:title`, category from the deepest breadcrumb `/category` link, price from `product:price:amount` (the source of truth, cross-checked against the visible price), `old_price` from `div.price p.before`, currency, availability, url, http_status and the fetch instant.
+
+`validate()` rejects records whose required values are absent, None or blank, whose price is not a positive number, whose `old_price` is invalid, or whose meta price / visible price and product_id / URL id disagree. Every rejection carries a reason that maps onto `ops.records_rejected`.
+
+`src/common/cleaning.py` (tasks 3.3-3.5) turns the extracted values into clean data: Arabic-Indic and Eastern Arabic-Indic digits, thousands separators and the `LE`/`EGP` suffix become exact `Decimal` numbers; Arabic text is normalized (NFKC, tatweel and harakat removed, whitespace collapsed, and the checklist unifications أ إ آ ٱ → ا and ى → ي); pack sizes are parsed into supported units (kg, g, l, ml, pc) and `unit_price` is calculated per BASE unit (kg / l). Unknown sizes stay NULL - nothing is guessed.
+
+Offline tests: `python -m pytest tests/test_static_site.py tests/test_cleaning.py tests/test_static_site_staging.py`.
+
+## Staging Builder (rebuild from raw)
+
+`src/transform/static_site_staging.py` rebuilds `staging.products` and `staging.prices_clean` from the stored raw pages - it never makes new HTTP requests. It re-runs the same parser and validator, takes the observation time from the raw `collected_at`, derives the Cairo-local `price_date` (task 3.6), deduplicates on `(product_id, source, price_date)` with the latest `observed_at` winning (task 3.7), keeps `old_price`, and writes both tables in one transaction (idempotent: the source's rows are deleted and rebuilt from all raw pages). Out-of-stock products stay in `staging.products` but get no price row, so `staging.prices_clean` never holds NULL prices. Build-time rejections are logged to `ops.records_rejected` with `stage = 'transform'` when a run_id is passed (task 3.8). The scheduled Airflow DAG for this source does not exist yet (R4).
 
 ## Known Limits
 
 1. Branch not selected: the site header shows "Choose Branch" and we do not select one, so prices are the default list. The site's terms say the range and prices may differ by delivery location.
-2. Discounts: three basket products (6565, 4408, 3513) had a struck-through old price on the verification day. The current price is the price that is stored. The old price is not stored for now, because `staging.prices_clean` has no column for it; adding one is a shared-schema change that needs the team's agreement (R3).
+2. Discounts: basket products with a struck-through old price (on 2026-10-22: 6565, 4408, 3513; on 2026-11-26: 6565) store BOTH prices - the current one in `price` and the struck-through one in `staging.prices_clean.old_price` (column added by R3). `dwh.fact_price` keeps only the price actually paid.
 3. No cooking oil: no bottled edible oil was found in the English catalogue (searches for oil, sunflower and corn, and no oil category in the category tree). The Arabic catalogue was not searched. Ghee is tracked instead. IDSC publishes daily prices of basic commodities including sunflower oil, which could serve as a reference outside the basket (to be decided by the team).
 4. Names are not stable across page types (category card vs product page), so identity relies on `product_id` only.
 5. Category names on the site are unreliable (for example, the "Balady Ghee" category contains cheese-labelled items and "Fresh Milk" contains cream), so our own category labels are used.
