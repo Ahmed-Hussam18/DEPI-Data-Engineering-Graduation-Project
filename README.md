@@ -1,57 +1,46 @@
-# DEPI-Data-Engineering-Graduation-Project
+# Egypt Economic Intelligence Platform
 
-DEPI Data Engineering Graduation Project.
+A data engineering platform that collects Egyptian economic data (basic food prices, USD and gold rates, official indicators), cleans it, stores it with history in PostgreSQL, and shows it in a REST API and Grafana dashboards. Everything runs with one `docker compose up`.
 
-## Getting Started
+Graduation project, DEPI Data Engineering track.
 
-### Docker Compose Setup
+## What it does
 
-1. Clone the repository.
-2. Create your environment file:
+- Collects data from 4 sources with 3 techniques (REST APIs, web scraping, an official Excel file).
+- Keeps the raw data, then cleans it in staging with quality checks before loading.
+- Loads a star schema with SCD Type 2 on products, so price and product history is kept.
+- Computes a basket price index and a USD / gold analysis in SQL views.
+- Serves the results through FastAPI and two Grafana dashboards.
+- Runs on a schedule with Airflow, and logs every run, rejected record and quality check in the `ops` schema.
 
-   ```bash
-   cp .env.example .env
-   ```
+## Architecture
 
-3. Start the services:
+![Architecture](docs/architecture.png)
 
-   ```bash
-   docker compose up -d
-   ```
+Data flow: `sources > connectors > raw > staging > dwh > serving > FastAPI / Grafana`. Airflow runs the pipelines and writes run logs to `ops`. FastAPI and Grafana read from `serving` only, with the read-only `reader` database user.
 
-4. Check the running containers:
+| Schema | Purpose |
+|---|---|
+| `raw` | Source data exactly as received (API JSON, HTML pages, files) |
+| `staging` | Cleaned and standardised data, checked by the quality gate |
+| `dwh` | Star schema: dimensions (`dim_product` is SCD2) and facts (`fact_price`, `fact_gold_fx`, `fact_indicator`) |
+| `serving` | Views only: the contract with the API and Grafana |
+| `ops` | `pipeline_runs`, `records_rejected`, `quality_results` |
 
-   ```bash
-   docker compose ps
-   ```
-
-### Local Development Setup
-
-Install the development dependencies:
-
-```bash
-python -m pip install -r requirements-dev.txt
-```
-
-Run the tests:
-
-```bash
-pytest
-```
-
+More detail: [warehouse](docs/warehouse.md), [Airflow and quality](docs/r4_airflow_quality.md), [ingestion](docs/role1_ingestion.md), [sources](docs/sources.md).
 
 ## Run locally
 
 Requirements: Docker Desktop and Git.
 
-bash
+```bash
 git clone https://github.com/Ali-Ahmed-Farag/DEPI-Data-Engineering-Graduation-Project.git
 cd DEPI-Data-Engineering-Graduation-Project
 cp .env.example .env
 docker compose up -d --build
+```
 
-
-Wait about 2 minutes, then check docker compose ps. All services should be running (airflow-init exits with code 0, which is normal).
+Wait about 2 minutes, then check `docker compose ps`. All services should be running (`airflow-init` exits with code 0, which is normal).
 
 | Service | URL |
 |---|---|
@@ -60,6 +49,83 @@ Wait about 2 minutes, then check docker compose ps. All services should be runni
 | Grafana | http://localhost:3000 |
 | Postgres | localhost:5432 |
 
-Logins come from .env. The database schema is created automatically on first start. Grafana loads the dashboards from grafana/dashboards/ in the "Pipeline Monitoring" folder.
+Logins come from `.env`. The database schema is created automatically on first start. Grafana loads the dashboards from `grafana/dashboards/` automatically.
 
-To stop: docker compose down. To reset all data: docker compose down -v.
+To stop: `docker compose down`. To reset all data: `docker compose down -v`.
+
+### Tests
+
+```bash
+python -m pip install -r requirements-dev.txt
+pytest
+```
+
+GitHub Actions runs lint and pytest on every push.
+
+## Data sources
+
+| Source | Technique | Data | Schedule |
+|---|---|---|---|
+| fawazahmed0 Currency API | REST | USD/EGP rate and gold (24K, 21K, 18K) | Daily |
+| World Bank API | REST | Egypt inflation, consumer prices (annual %) | Weekly |
+| Metro Markets (static shop site) | requests + BeautifulSoup | Prices of a fixed basket of 15 basic products | Daily |
+| Central Bank of Egypt, monthly CPI | pandas (Excel) | Urban consumer price index and year-over-year change | Monthly |
+
+Sources and credits:
+
+- Currency API: [fawazahmed0/exchange-api](https://github.com/fawazahmed0/exchange-api), CC0 licence.
+- World Bank open data: indicator FP.CPI.TOTL.ZG for Egypt.
+- Central Bank of Egypt, Economic Research time series (index calculated by CAPMAS).
+- Metro Markets: product pages scraped politely (2 seconds between requests, clear user agent, stops on HTTP 403 or 429).
+
+Full details of every source are in [docs/sources.md](docs/sources.md).
+
+## Dashboards and API
+
+- **Economic Analytics** (Grafana): basket index, USD/EGP, gold 21K, last-day index change, index over time, USD vs gold vs basket rebased to 100, correlation, and top 7-day price increases and decreases.
+- **Pipeline Health** (Grafana): pipeline runs, rejected records and quality check results from the `ops` schema.
+
+API endpoints (see `/docs` for the interactive page):
+
+| Endpoint | Returns |
+|---|---|
+| `GET /health` | Service status |
+| `GET /prices/latest` | Latest price of every product per source |
+| `GET /products/{product_id}/history` | Price history of one product |
+| `GET /index` | Basket price index by date |
+| `GET /pipeline/status` | Latest status of each pipeline |
+
+## Basket index
+
+`Index_t = 100 * SUM(w_i * p_i,t / p_i,0)`, where `w_i` are the basket weights (they sum to 1), `p_i,t` is the average price of product `i` on day `t`, and the base date is the first day on which every basket product has a price. A product with no price on a day takes its last price from the previous 3 days. If a product is still missing after that, the index for that day is empty, so gaps stay visible and nothing is invented.
+
+## Limits of the analysis
+
+- **Short collection period.** Shop prices have been collected for a few days only, so the basket index and the top movers show short-term changes, not trends.
+- **Correlation is not causation.** The USD / gold / basket correlation uses daily changes over a short window. It describes how the series moved together, nothing more.
+- **Gold is the international spot price** converted to EGP. It is not the jeweller's price in Egypt and leaves out the local premium.
+- **Basket of 15 products from one shop.** It is not the official CPI. It does not represent all Egyptian prices.
+- **World Bank inflation is annual** and can lag by a year or more. The CBE file lags the CBE web page by a few months, and has gaps in 2007-09 to 2008-06 and 2009-09 to 2010-06.
+
+## Repository layout
+
+```
+dags/        Airflow DAGs
+src/         connectors, cleaning, transforms, quality checks, ops logging
+sql/         schemas, warehouse tables, load scripts, serving views, SQL tests
+api/         FastAPI app
+grafana/     provisioning and dashboard JSON
+docker/      Dockerfiles and database init scripts
+docs/        documentation, ERD, sources
+tests/       pytest tests and sample data
+```
+
+## Team
+
+| Role | Area |
+|---|---|
+| R1 | Ingestion: APIs, official file, raw store, USD and gold analysis |
+| R2 | Scraping, cleaning, staging |
+| R3 | Warehouse, SQL, basket index, serving views |
+| R4 | Airflow, data quality, ops monitoring |
+| R5 | Platform: Docker, API, Grafana, CI, documentation |
