@@ -120,7 +120,7 @@ Checked in Docker from an empty database with R2's sample in `samples/r2_to_r3/`
 - The two CSV files load into `staging.products` and `staging.prices_clean` without any change (15 and 14 rows).
 - `sql/load/load_prices.sql` gives 15 current products and 14 rows in `fact_price`, with 0 NULL prices. `serving.v_latest_prices` shows 14 rows.
 - Running the load a second time creates no new SCD2 rows and `fact_price` stays at 14 rows (idempotent).
-- Product 1671 was out of stock, so it has no price row. Until all 15 basket products have a price, `serving.v_basket_index` returns no rows.
+- Product 1671 was out of stock, so it has no price row, and the test database holds no earlier price for it. The fill-forward (last price from the previous 3 days) has nothing to carry for 1671, so there is no `base_date` and `serving.v_basket_index` returns no rows. It starts returning rows on the first day on which all 15 products have a price.
 - With a temporary price for 1671 (rolled back afterwards) the view returns `index_value = 100.00`, `products_count = 15`, `products_missing = 0`, `base_date = 2026-11-26`.
 
 ### Still to verify
