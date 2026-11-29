@@ -17,8 +17,8 @@ SAMPLE = os.path.join(os.path.dirname(__file__), "samples",
                       "metro_product_excerpt.html")
 FIXED_TIME = "2026-11-29T06:00:00+02:00"
 ROW_KEYS = {"source", "product_id", "product_name", "category", "unit",
-            "price", "old_price", "visible_price", "currency", "availability",
-            "url", "http_status", "observed_at"}
+            "quantity", "unit_price", "price", "old_price", "visible_price",
+            "currency", "availability", "url", "http_status", "observed_at"}
 
 
 class FakeResponse:
@@ -84,11 +84,11 @@ def sample_page(**overrides):
 
 
 def html_with(meta_price="32.5", visible=" 32.5  LE", before="37.5 LE",
-              item_id="6565"):
+              item_id="6565", name="Test Product - 1Kg"):
     """Small synthetic product page for edge cases."""
     return f"""<html><head>
     <meta content="{item_id}" property="product:retailer_item_id"/>
-    <meta content="Test Product - 1Kg" property="og:title"/>
+    <meta content="{name}" property="og:title"/>
     <meta content="{meta_price}" property="product:price:amount"/>
     <meta content="EGP" property="product:price:currency"/>
     <meta content="in stock" property="product:availability"/>
@@ -196,9 +196,10 @@ def test_parse_valid_product_page():
     assert row["category"] == "All Purpose"
     assert row["price"] == 32.5
     assert row["old_price"] == 37.5
+    assert row["unit"] == "kg" and row["quantity"] == 1.0
+    assert row["unit_price"] == 32.5  # 32.5 EGP per kg
     assert row["currency"] == "EGP"
     assert row["availability"] == "in stock"
-    assert row["unit"] is None
     assert row["source"] == "static_site"
     assert row["url"].endswith("/6565")
     assert row["http_status"] == 200
@@ -221,6 +222,32 @@ def test_parse_multiple_pages():
                     html=html_with(item_id="4408")),
     ])
     assert [r["product_id"] for r in rows] == ["6565", "4408"]
+
+
+def test_parse_arabic_digit_price_survives_validation():
+    """Task 3.3: Arabic-Indic digits are normalised BEFORE validate (3.2)."""
+    row = parse_html(meta_price="٤١.٩٩", visible=" 41.99  LE",
+                     before="٤٥ LE")
+    assert row["price"] == 41.99 and row["old_price"] == 45.0
+    connector = StaticSiteConnector(session=FakeSession({}))
+    valid, rejected = connector.validate([row])
+    assert valid == [row] and rejected == []
+
+
+def test_parse_gram_size_gets_per_kg_unit_price():
+    """'400g' style name: unit g, quantity 400, unit_price per kg (base unit)."""
+    row = parse_html(meta_price="25.99", name="Spaghetti 400g")
+    assert row["unit"] == "g" and row["quantity"] == 400.0
+    assert row["unit_price"] == pytest.approx(64.975)  # 25.99 / 0.4 kg
+
+
+def test_parse_unknown_size_leaves_unit_null():
+    """'25 Bags' / '1.6mm' are not supported sizes: no guess, no unit_price."""
+    for name in ("Twinings Earl Grey Tea - 25 Bags", "Pasta 1.6mm",
+                 "Just A Product"):
+        row = parse_html(name=name)
+        assert row["unit"] is None and row["quantity"] is None
+        assert row["unit_price"] is None
 
 
 # ------------------------------------------------- validation (3.2)

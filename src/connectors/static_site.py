@@ -1,9 +1,13 @@
-"""Static site connector (Metro Markets): scraper + HTML parser (tasks 2.6, 2.7, 3.1, 3.2).
+"""Static site connector (Metro Markets): scraper + parser (tasks 2.6, 2.7, 3.1-3.5).
 
 fetch() requests the 15 basket product pages once per run and keeps the HTML
 untouched; store_raw() saves every page in raw.html_pages through
-src/common/raw_store.py. Parsing and structural validation live here; the
-Arabic digit/price cleaning and unit normalisation are later tasks (3.3-3.7).
+src/common/raw_store.py. parse() extracts one price row per page and
+validate() checks the structure; the shared cleaning helpers live in
+src/common/cleaning.py (Arabic digits 3.3, Arabic text 3.4, units 3.5) and
+are applied BEFORE validation, so an Arabic-digit price is normalised instead
+of being rejected. The raw HTML is kept whatever the cleaning result is.
+Timezone/deduplication and the staging builder are later tasks (3.6+).
 
 Parser rules (docs/sources.md, "Page Structure Used by the Parser"):
   product_id    <meta property="product:retailer_item_id">, falls back to the
@@ -17,6 +21,9 @@ Parser rules (docs/sources.md, "Page Structure Used by the Parser"):
                 discount); empty when there is no discount.
   currency      <meta property="product:price:currency"> (EGP).
   availability  <meta property="product:availability">.
+  unit / qty    parsed from the product name only when the pattern is
+                supported (cleaning.parse_quantity); unit_price is per BASE
+                unit (kg / l) and stays None when the size is unknown.
 
 Politeness: 2 seconds between requests, clear user agent, stops immediately
 on HTTP 403 / 429 (no retry inside the code; retries belong to the Airflow
@@ -29,6 +36,8 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 from bs4 import BeautifulSoup
+
+from src.common import cleaning
 
 from .base import BaseConnector, is_number, reject
 
@@ -131,18 +140,15 @@ class StaticSiteConnector(BaseConnector):
 
     @staticmethod
     def _number(text):
-        """Parse a site price like ' 32.5  LE' or '37.5' into a float, or None.
+        """Site price -> float via cleaning.to_number (task 3.3).
 
-        Western digits only for now; Arabic-Indic digits are task 3.3, so an
-        unparsable value becomes None and validate() rejects it (never zero).
+        cleaning.to_number handles Western AND Arabic-Indic digits with exact
+        Decimal math and returns None for unparsable text (never zero); the
+        connector keeps float values so the record contract matches the
+        other connectors (fx_gold).
         """
-        if text is None:
-            return None
-        cleaned = re.sub(r"(?i)\b(le|egp)\b", " ", str(text))
-        cleaned = cleaned.replace(",", "").strip()
-        if re.fullmatch(r"\d+(?:\.\d+)?", cleaned):
-            return float(cleaned)
-        return None
+        value = cleaning.to_number(text)
+        return float(value) if value is not None else None
 
     def _parse_page(self, page):
         """Turn one fetched page dict into one price-row dict (task 3.1)."""
@@ -162,13 +168,21 @@ class StaticSiteConnector(BaseConnector):
                       soup.select("nav[aria-label='breadcrumb'] a[href*='/category']")]
         after = soup.select_one("div.price p.after")
         before = soup.select_one("div.price p.before")
+        # Size lives only inside the name (docs/sources.md); unknown -> None.
+        size = cleaning.parse_quantity(name)
+        price = self._number(meta("product:price:amount"))
+        unit_price = (cleaning.unit_price(price, size[2])
+                      if size and size[2] is not None else None)
         return {
             "source": self.name,
             "product_id": product_id,
-            "product_name": name,
-            "category": categories[-1] if categories else None,
-            "unit": None,  # unit normalisation is task 3.5; the size lives in the name
-            "price": self._number(meta("product:price:amount")),
+            "product_name": cleaning.normalize_arabic_text(name),
+            "category": (cleaning.normalize_arabic_text(categories[-1])
+                         if categories else None),
+            "unit": size[0] if size else None,
+            "quantity": float(size[1]) if size else None,
+            "unit_price": float(unit_price) if unit_price is not None else None,
+            "price": price,
             "old_price": self._number(before.get_text() if before else None),
             "visible_price": self._number(after.get_text() if after else None),
             "currency": meta("product:price:currency"),
