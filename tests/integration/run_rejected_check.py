@@ -26,8 +26,13 @@ try:
         found = cur.fetchall()
     print("rejected for run_id", run_id, ":", found)
     assert found, "FAIL: nothing logged in ops.records_rejected"
+except BaseException as exc:
+    ops_log.finish_run(run_id, "failed", error_message=str(exc)[:1000])
+    raise
+else:
+    ops_log.finish_run(run_id, "success", records_count=0)
     print("PASS")
 finally:
+    # cleanup only
     with ops_log.get_conn() as conn, conn.cursor() as cur:
         cur.execute("DELETE FROM raw.html_pages WHERE url = %s", (BAD_URL,))
-    ops_log.finish_run(run_id, "success", records_count=0)
