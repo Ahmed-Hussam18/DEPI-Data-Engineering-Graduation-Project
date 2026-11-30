@@ -123,6 +123,16 @@ Checked in Docker from an empty database with R2's sample in `samples/r2_to_r3/`
 - Product 1671 was out of stock, so it has no price row, and the test database holds no earlier price for it. The fill-forward (last price from the previous 3 days) has nothing to carry for 1671, so there is no `base_date` and `serving.v_basket_index` returns no rows. It starts returning rows on the first day on which all 15 products have a price.
 - With a temporary price for 1671 (rolled back afterwards) the view returns `index_value = 100.00`, `products_count = 15`, `products_missing = 0`, `base_date = 2026-11-26`.
 
+### Pipeline run on real data (metro_daily, 2026-11-30)
+
+Checked in Docker from an empty database with the `metro_daily` DAG (real scrape of metro-markets.com, two successful runs on the same day):
+
+- 15 current products and 14 rows in `fact_price` for one day. The second run changed nothing (UPSERT).
+- `serving.v_pipeline_status`: latest run `success`, 15 records.
+- `serving.v_quality_summary`: 6 checks, all passed (duplicates, nulls and price_range before the load; freshness, price_jump and row_count after it).
+- `serving.v_rejected_summary`: empty, no record was rejected in this run.
+- `serving.v_basket_index`: still empty, because product 1671 again has no price (14 prices out of 15). The index starts on the first day on which all 15 products have a price.
+
 ### Still to verify
 
-TODO (R3): the index over several days of real prices, and the ops views (`v_pipeline_status`, `v_quality_summary`, `v_rejected_summary`) on real pipeline runs from R4's DAGs.
+The index over several days of real prices, and `v_rejected_summary` with real rejected records (`tests/integration/run_rejected_check.py` covers this on a throwaway database).
