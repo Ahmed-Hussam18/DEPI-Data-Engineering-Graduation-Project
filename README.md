@@ -17,7 +17,7 @@ Graduation project, DEPI Data Engineering track.
 
 ![Architecture](docs/architecture.png)
 
-Data flow: `sources > connectors > raw > staging > dwh > serving > FastAPI / Grafana`. Airflow runs the pipelines and writes run logs to `ops`. Each source has its own DAG (`fx_gold_daily`, `world_bank_weekly`, `official_file_monthly`, `metro_daily`) with the same 7 tasks: `start_run > extract_and_validate > transform > quality_gate > load > post_load_checks > finish_run`. `start_run` creates the `run_id` that is passed to staging, so rejected records link to `ops.pipeline_runs`. FastAPI and Grafana read from `serving` only, with the read-only `reader` database user.
+Data flow: `sources > connectors > raw > staging > dwh > serving > FastAPI / Grafana`. Airflow runs the pipelines and writes run logs to `ops`. Each source has its own DAG (`fx_gold_daily`, `world_bank_weekly`, `official_file_monthly`, `metro_daily`) with the same 7 tasks: `start_run > extract_and_validate > transform > quality_gate > load > post_load_checks > finish_run`. `start_run` creates a `run_id` for the pipeline; extract-stage rejections are logged against it, and the pipeline passes it to staging functions that explicitly accept it. The Metro staging builder accepts `run_id` and uses it to associate transform-stage rejections with the corresponding run. FastAPI and Grafana read from `serving` only, with the read-only `reader` database user.
 
 | Schema | Purpose |
 |---|---|
@@ -101,7 +101,7 @@ API endpoints (see `/docs` for the interactive page):
 
 ## Basket index
 
-`Index_t = 100 * SUM(w_i * p_i,t / p_i,0)`, where `w_i` are the basket weights (they sum to 1), `p_i,t` is the average price of product `i` on day `t`, and the base date is the first day on which every basket product has a price. A product with no price on a day takes its last price from the previous 3 days. If a product is still missing after that, the index for that day is empty, so gaps stay visible and nothing is invented. Because of this, the index stays empty until all 15 products have a price. Product 1671 (Domty feta cheese) was out of stock in the first scrapes, so see `docs/warehouse.md` for how the index behaves in that case.
+`Index_t = 100 * SUM(w_i * p_i,t / p_i,0)`, where `w_i` are the basket weights (they sum to 1), `p_i,t` is the average price of product `i` on day `t`, and the base date is the first day on which every basket product has a price. A product with no price on a day takes its last price from the previous 3 days. If a product is still missing after that, the index for that day is empty, so gaps stay visible and nothing is invented. The base date is the first day on which all 15 products have a price after applying the 3-day fill-forward. After the base date, a missing daily price can be filled from the last observed price within 3 days; if it remains missing, that day's `index_value` is `NULL`. In the initial Metro sample, product 1671 (Domty feta cheese) was out of stock and had no earlier price in the 3-day window, so there was no complete base date and the view returned no rows. See `docs/warehouse.md` for the real-data verification.
 
 ## Limits of the analysis
 
