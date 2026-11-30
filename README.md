@@ -17,7 +17,7 @@ Graduation project, DEPI Data Engineering track.
 
 ![Architecture](docs/architecture.png)
 
-Data flow: `sources > connectors > raw > staging > dwh > serving > FastAPI / Grafana`. Airflow runs the pipelines and writes run logs to `ops`. FastAPI and Grafana read from `serving` only, with the read-only `reader` database user.
+Data flow: `sources > connectors > raw > staging > dwh > serving > FastAPI / Grafana`. Airflow runs the pipelines and writes run logs to `ops`. Each source has its own DAG (`fx_gold_daily`, `world_bank_weekly`, `official_file_monthly`, `metro_daily`) with the same 7 tasks: `start_run > extract_and_validate > transform > quality_gate > load > post_load_checks > finish_run`. `start_run` creates the `run_id` that is passed to staging, so rejected records link to `ops.pipeline_runs`. FastAPI and Grafana read from `serving` only, with the read-only `reader` database user.
 
 | Schema | Purpose |
 |---|---|
@@ -51,6 +51,10 @@ Wait about 2 minutes, then check `docker compose ps`. All services should be run
 
 Logins come from `.env`. The database schema is created automatically on first start. Grafana loads the dashboards from `grafana/dashboards/` automatically.
 
+### Turn on the schedules
+
+Airflow creates every DAG paused. Open http://localhost:8080 and unpause `fx_gold_daily`, `world_bank_weekly`, `official_file_monthly` and `metro_daily` (or run `airflow dags unpause <dag_id>`). `metro_daily` scrapes the 15 shop products at 06:00 Cairo time and then builds staging and loads the warehouse.
+
 To stop: `docker compose down`. To reset all data: `docker compose down -v`.
 
 ### Tests
@@ -68,7 +72,7 @@ GitHub Actions runs lint and pytest on every push.
 |---|---|---|---|
 | fawazahmed0 Currency API | REST | USD/EGP rate and gold (24K, 21K, 18K) | Daily |
 | World Bank API | REST | Egypt inflation, consumer prices (annual %) | Weekly |
-| Metro Markets (static shop site) | requests + BeautifulSoup | Prices of a fixed basket of 15 basic products | Daily |
+| Metro Markets (static shop site) | requests + BeautifulSoup | Prices of a fixed basket of 15 basic products | Daily (`metro_daily`) |
 | Central Bank of Egypt, monthly CPI | pandas (Excel) | Urban consumer price index and year-over-year change | Monthly |
 
 Sources and credits:
@@ -97,7 +101,7 @@ API endpoints (see `/docs` for the interactive page):
 
 ## Basket index
 
-`Index_t = 100 * SUM(w_i * p_i,t / p_i,0)`, where `w_i` are the basket weights (they sum to 1), `p_i,t` is the average price of product `i` on day `t`, and the base date is the first day on which every basket product has a price. A product with no price on a day takes its last price from the previous 3 days. If a product is still missing after that, the index for that day is empty, so gaps stay visible and nothing is invented.
+`Index_t = 100 * SUM(w_i * p_i,t / p_i,0)`, where `w_i` are the basket weights (they sum to 1), `p_i,t` is the average price of product `i` on day `t`, and the base date is the first day on which every basket product has a price. A product with no price on a day takes its last price from the previous 3 days. If a product is still missing after that, the index for that day is empty, so gaps stay visible and nothing is invented. Because of this, the index stays empty until all 15 products have a price. Product 1671 (Domty feta cheese) was out of stock in the first scrapes, so see `docs/warehouse.md` for how the index behaves in that case.
 
 ## Limits of the analysis
 
@@ -129,3 +133,4 @@ tests/       pytest tests and sample data
 | R3 | Warehouse, SQL, basket index, serving views |
 | R4 | Airflow, data quality, ops monitoring |
 | R5 | Platform: Docker, API, Grafana, CI, documentation |
+
