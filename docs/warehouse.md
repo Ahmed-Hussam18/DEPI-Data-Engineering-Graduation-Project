@@ -132,6 +132,7 @@ Checked in Docker from an empty database with the `metro_daily` DAG (real scrape
 - `serving.v_quality_summary`: all checks passed. The run executes 7 checks: 4 critical ones before the load (`row_count` above 0 in staging, `nulls`, `duplicates`, `price_range`) and 3 warnings after it (`row_count` drop in `fact_price`, `freshness`, `price_jump`). `row_count` exists in both phases and the view keeps only the latest result per check name (`DISTINCT ON`), so it shows 6 rows, with `row_count` as its post_load result.
 - `serving.v_rejected_summary`: empty, no record was rejected in this run.
 - `serving.v_basket_index`: still empty, because product 1671 again has no price (14 prices out of 15). The index starts on the first day on which all 15 products have a price.
+- Across all three `metro_daily` runs so far (two scheduled, one manual), `raw.html_pages` holds 45 rows (source=`static_site`), `staging.products` holds 15 rows, `staging.prices_clean` holds 28 rows. The `transform` task of the manual run (`manual__2026-11-30T18:58:17+00:00`) finished `success` (18:58:54 -> 18:58:56), and every task of that run (`start_run`, `extract_and_validate`, `quality_gate`, `transform`, `load`, `post_load_checks`, `finish_run`) was `success`.
 
 ### Still to verify
 
