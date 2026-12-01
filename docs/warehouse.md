@@ -111,6 +111,25 @@ On synthetic data (15,000 price rows, 20 basket products, 400 days) the first ve
 
 File `65` was written by R1 (tasks 6.4 and 6.5) and reviewed and merged by R3.
 
+## Backup for the demo (task 7.8)
+
+If a source is down during the demo, the database can be restored from a backup of a real run.
+
+- File: `eco_real_backup.dump` (pg_dump custom format, about 590 KB). It is NOT in the repository (8.12: no raw data on GitHub); R3 keeps it. SHA-256: `79CCB8132D4EFDAD8BC1B0A721DAC813B76DEF3B601D0162C547225D1E0F0454`.
+- Content (taken on 2026-12-01 after real runs of `metro_daily`, `fx_gold_daily` and `world_bank_weekly`): `raw.html_pages` 45 rows, `raw.api_responses` 4, `dwh.fact_price` 28, `dwh.fact_gold_fx` 7, `dwh.fact_indicator` 66.
+- The official file (CBE) is not in it: the CBE site answered the download with `403 Forbidden` from the Codespace, so `official_file_monthly` failed at `extract_and_validate`.
+
+Create it (bash):
+
+    docker compose exec -T postgres pg_dump -U eco_admin -d eco -Fc > backups/eco_real_backup.dump
+
+Restore on a fresh stack (bash; Windows PowerShell 5.1 does not support `<`, use Git Bash, WSL or the Codespace):
+
+    docker compose down -v
+    docker compose up -d --build
+    docker compose exec -T postgres pg_restore -U eco_admin -d eco --clean --if-exists < backups/eco_real_backup.dump
+
+Tested on 2026-12-02 in a Codespace on an empty stack: exit code 0, the same row counts as above, `reader` sees `serving.v_latest_prices` (14 rows) and is denied on `dwh`, and `GET /prices/latest` returns the prices.
 ## Verified on real data
 
 ### Prices and basket index (R2 Metro sample, 2026-11-26)
