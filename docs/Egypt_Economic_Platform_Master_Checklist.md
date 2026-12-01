@@ -429,7 +429,7 @@ egypt-eco-platform/
 - [x] **3.6** `(R2)` `cleaning.py`: توحيد التاريخ بتوقيت `Africa/Cairo`
 - [x] **3.7** `(R2)` إزالة المكرر على (المنتج، المصدر، التاريخ)
 - [x] **3.8** `(R2)` تسجيل المرفوضات في `ops.records_rejected` مع `stage` والسبب
-- [ ] **3.9** `(R2)` بناء جداول staging (`prices_clean`, `products`) والتحويل ليها من raw
+- [x] **3.9** `(R2)` بناء جداول staging (`prices_clean`, `products`) والتحويل ليها من raw
 - [x] **3.10** `(R2)` اختبارات pytest للـ parser والتنظيف على صفحات HTML العينة (بدون إنترنت)
 - [x] **3.11** `(R2)` **تسليم عينة staging نظيفة (CSV) لـ R3 قبل يوم 12**
 
