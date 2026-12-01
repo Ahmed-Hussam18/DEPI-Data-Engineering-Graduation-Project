@@ -405,7 +405,7 @@ egypt-eco-platform/
 - [x] **2.14** `(R4)` `retries=3` + `retry_delay=5min` + logging
 - [x] **2.15** `(R4)` ضبط الجدولة: 06:00 Cairo يومي، وأسبوعي/شهري للمصادر الدورية
 - [x] **2.16** `(R4)` تسليم قالب الـ DAG **قبل يوم 8**
-- [ ] **2.17** `(R4)` تشغيل DAGs الـ APIs + الـ scraper raw-only **بالجدولة الفعلية يوم 10**
+- [x] **2.17** `(R4)` تشغيل DAGs الـ APIs + الـ scraper raw-only **بالجدولة الفعلية يوم 10**
 
 ### R5
 - [x] **2.18** `(R5)` Airflow شغال في Compose بـ `LocalExecutor`
@@ -429,7 +429,7 @@ egypt-eco-platform/
 - [x] **3.6** `(R2)` `cleaning.py`: توحيد التاريخ بتوقيت `Africa/Cairo`
 - [x] **3.7** `(R2)` إزالة المكرر على (المنتج، المصدر، التاريخ)
 - [x] **3.8** `(R2)` تسجيل المرفوضات في `ops.records_rejected` مع `stage` والسبب
-- [ ] **3.9** `(R2)` بناء جداول staging (`prices_clean`, `products`) والتحويل ليها من raw
+- [x] **3.9** `(R2)` بناء جداول staging (`prices_clean`, `products`) والتحويل ليها من raw
 - [x] **3.10** `(R2)` اختبارات pytest للـ parser والتنظيف على صفحات HTML العينة (بدون إنترنت)
 - [x] **3.11** `(R2)` **تسليم عينة staging نظيفة (CSV) لـ R3 قبل يوم 12**
 
@@ -442,7 +442,7 @@ egypt-eco-platform/
 - [x] **3.15** `(R3)` Views **mock** في `serving` لـ R5 **قبل يوم 12**
 
 ### R4
-- [ ] **3.16** `(R4)` دمج الـ scraper الكامل (parse + transform) في الـ DAG
+- [x] **3.16** `(R4)` دمج الـ scraper الكامل (parse + transform) في الـ DAG
 
 ### R5
 - [x] **3.17** `(R5)` بناء endpoints الـ API على Views الـ mock
@@ -473,7 +473,7 @@ egypt-eco-platform/
 - [x] **4.11** `(R2)` مراجعة `records_rejected` وتوثيق قرار عدم تعديل التنظيف لعدم وجود عيب حقيقي مثبت
 
 ### R4
-- [ ] **4.12** `(R4)` task الـ `load` في الـ DAG بيشغل SQL الـ dwh
+- [x] **4.12** `(R4)` task الـ `load` في الـ DAG بيشغل SQL الـ dwh
 - [x] **4.13** `(R4)` `quality_gate` (الفحوصات الحرجة قبل التحميل)
 
 ### R5
@@ -529,7 +529,7 @@ egypt-eco-platform/
 - [x] **6.6** `(R2)` View أكتر السلع تغيراً (Window Function `LAG`)
 
 ### R4
-- [ ] **6.7** `(R4)` مراقبة الـ DAGs وتثبيتها (مفيش تشغيل فاشل بدون سبب مفهوم)
+- [x] **6.7** `(R4)` مراقبة الـ DAGs وتثبيتها (مفيش تشغيل فاشل بدون سبب مفهوم)
 
 ### R5
 - [x] **6.8** `(R5)` FastAPI كامل: `/prices/latest`, `/products/{id}/history`, `/index`, `/pipeline/status`
@@ -547,7 +547,7 @@ egypt-eco-platform/
 - [x] **7.2** `(R5)` تثبيت Docker Compose (أمر واحد يشغّل كل حاجة)
 - [x] **7.3** `(R5)` GitHub Actions: `ruff` + `pytest` أخضر على `main`
 - [x] **7.4** `(R3)` تحسين أداء الـ SQL (`EXPLAIN` على أبطأ الـ Views)
-- [ ] **7.5** `(R4)` ثبات الـ pipeline: مراجعة سجل التشغيل والـ retries
+- [x] **7.5** `(R4)` ثبات الـ pipeline: مراجعة سجل التشغيل والـ retries
 - [x] **7.6** `(R1)` استكمال الاختبارات وإصلاح الأخطاء
 - [x] **7.7** `(R2)` استكمال الاختبارات وإصلاح الأخطاء
 - [ ] **7.8** `(ALL)` تجهيز **بيانات احتياطية/نسخة raw** للعرض لو مصدر وقع
@@ -563,8 +563,8 @@ egypt-eco-platform/
 
 - [x] **8.1** `(R1)` توثيق جزء الـ APIs والملف الرسمي في `docs/`
 - [x] **8.2** `(R2)` توثيق الـ scraper والتنظيف في `docs/`
-- [ ] **8.3** `(R3)` توثيق الـ warehouse + ERD النهائي في `docs/`
-- [ ] **8.4** `(R4)` توثيق Airflow والجودة في `docs/`
+- [x] **8.3** `(R3)` توثيق الـ warehouse + ERD النهائي في `docs/`
+- [x] **8.4** `(R4)` توثيق Airflow والجودة في `docs/`
 - [x] **8.5** `(R5)` تجميع الـ **README** (فكرة، تشغيل، مصادر، حدود التحليل)
 - [x] **8.6** `(R5)` رسم الـ architecture diagram النهائي
 - [ ] **8.7** `(R5)` لقطات شاشة للـ dashboards والـ Airflow
