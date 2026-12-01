@@ -129,10 +129,10 @@ Checked in Docker from an empty database with the `metro_daily` DAG (real scrape
 
 - 15 current products and 14 rows in `fact_price` for one day. The second run changed nothing (UPSERT).
 - `serving.v_pipeline_status`: latest run `success`, 15 records.
-- `serving.v_quality_summary`: 6 checks, all passed (duplicates, nulls and price_range before the load; freshness, price_jump and row_count after it).
+- `serving.v_quality_summary`: all checks passed. The run executes 7 checks: 4 critical ones before the load (`row_count` above 0 in staging, `nulls`, `duplicates`, `price_range`) and 3 warnings after it (`row_count` drop in `fact_price`, `freshness`, `price_jump`). `row_count` exists in both phases and the view keeps only the latest result per check name (`DISTINCT ON`), so it shows 6 rows, with `row_count` as its post_load result.
 - `serving.v_rejected_summary`: empty, no record was rejected in this run.
 - `serving.v_basket_index`: still empty, because product 1671 again has no price (14 prices out of 15). The index starts on the first day on which all 15 products have a price.
 
 ### Still to verify
 
-The index over several days of real prices, and `v_rejected_summary` with real rejected records (`tests/integration/run_rejected_check.py` covers this on a throwaway database).
+The index over several days of real prices, and `v_rejected_summary` with real rejected records (`tests/integration/run_rejected_check.py` covers this: it runs on the database of the running stack, inserts a temporary bad page into `raw.html_pages` and deletes it afterwards, but it leaves an `integration_test` run in `ops.pipeline_runs` and the rejected row in `ops.records_rejected`, so use it on a dev database only).
