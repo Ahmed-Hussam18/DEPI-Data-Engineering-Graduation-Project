@@ -119,9 +119,12 @@ If a source is down during the demo, the database can be restored from a backup 
 - Content (taken on 2026-12-01 after real runs of `metro_daily`, `fx_gold_daily` and `world_bank_weekly`): `raw.html_pages` 45 rows, `raw.api_responses` 4, `dwh.fact_price` 28, `dwh.fact_gold_fx` 7, `dwh.fact_indicator` 66.
 - The official file (CBE) is not in it: the CBE site answered the download with `403 Forbidden` from the Codespace, so `official_file_monthly` failed at `extract_and_validate`.
 
-Create it (bash):
+Create it (bash; `.gitignore` excludes `/backups/*.dump`, so the dump cannot be committed by mistake):
 
+    mkdir -p backups
     docker compose exec -T postgres pg_dump -U eco_admin -d eco -Fc > backups/eco_real_backup.dump
+
+WARNING: the restore below starts with `docker compose down -v`, which DELETES all volumes of the current Compose project (PostgreSQL data, Grafana data, Airflow logs). Run it only on a new test stack that can be wiped, never on a stack that holds data you need.
 
 Restore on a fresh stack (bash; Windows PowerShell 5.1 does not support `<`, use Git Bash, WSL or the Codespace):
 

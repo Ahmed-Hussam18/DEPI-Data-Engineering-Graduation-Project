@@ -17,3 +17,4 @@ pgdata/
 .vscode/
 .idea/
 .DS_Store
+/backups/*.dump
