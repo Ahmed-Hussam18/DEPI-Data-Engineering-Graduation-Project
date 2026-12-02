@@ -449,7 +449,7 @@ egypt-eco-platform/
 - [x] **3.18** `(R5)` Grafana skeleton متصل بمستخدم `reader`
 
 ### ✅ نقطة تحقق يوم 16
-- [ ] **CP-16** الـ scraper شغال ومجدول بالـ parsing والتنظيف، و staging بتتبني تلقائياً
+- [x] **CP-16** الـ scraper شغال ومجدول بالـ parsing والتنظيف، و staging بتتبني تلقائياً
 
 ---
 
