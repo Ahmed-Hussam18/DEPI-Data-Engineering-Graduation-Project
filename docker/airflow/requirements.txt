@@ -1,6 +1,7 @@
 # Extra Python packages for the DAGs, one per line.
-# Add what you import in src/ and dags/. Airflow already ships with requests and psycopg2.
+# Add every third-party package imported by src/ and dags.
 openpyxl
 tzdata
 xlrd
 beautifulsoup4
+requests
