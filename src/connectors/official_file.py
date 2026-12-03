@@ -186,16 +186,18 @@ class OfficialFileConnector(BaseConnector):
         return resp.content
 
     def fetch(self):
+        local_source_path = None
         if self.auto_download:
             try:
                 content = self._download()
                 file_name = os.path.basename(self.url.split("?")[0]) or "official_file.bin"
             except SourceBlockedError:
                 if self.LOCAL_PATH and os.path.isfile(self.LOCAL_PATH):
-                    with open(self.LOCAL_PATH, "rb") as f:
+                    local_source_path = self.LOCAL_PATH
+                    with open(local_source_path, "rb") as f:
                         content = f.read()
-                    file_name = os.path.basename(self.LOCAL_PATH)
-                    self.last_endpoint = "local:" + self.LOCAL_PATH
+                    file_name = os.path.basename(local_source_path)
+                    self.last_endpoint = "local:" + local_source_path
                     self.last_status = None
                 else:
                     raise
@@ -205,10 +207,11 @@ class OfficialFileConnector(BaseConnector):
                         f"Official file download failed ({exc}). Download it by hand from "
                         "the CBE time-series page and set OFFICIAL_FILE_PATH."
                     ) from exc
-                with open(self.LOCAL_PATH, "rb") as f:
+                local_source_path = self.LOCAL_PATH
+                with open(local_source_path, "rb") as f:
                     content = f.read()
-                file_name = os.path.basename(self.LOCAL_PATH)
-                self.last_endpoint = "local:" + self.LOCAL_PATH
+                file_name = os.path.basename(local_source_path)
+                self.last_endpoint = "local:" + local_source_path
                 self.last_status = None
         else:
             if not self.LOCAL_PATH or not os.path.isfile(self.LOCAL_PATH):
@@ -217,18 +220,34 @@ class OfficialFileConnector(BaseConnector):
                     "manually and set OFFICIAL_FILE_PATH; set OFFICIAL_FILE_AUTO_DOWNLOAD=true "
                     "only after automated access has been explicitly approved."
                 )
-            with open(self.LOCAL_PATH, "rb") as f:
+            local_source_path = self.LOCAL_PATH
+            with open(local_source_path, "rb") as f:
                 content = f.read()
-            file_name = os.path.basename(self.LOCAL_PATH)
-            self.last_endpoint = "local:" + self.LOCAL_PATH
+            file_name = os.path.basename(local_source_path)
+            self.last_endpoint = "local:" + local_source_path
             self.last_status = None
 
         if not content:
             raise ValueError("Official file is empty; refusing to store an empty source snapshot.")
         os.makedirs(self.save_dir, exist_ok=True)
         path = os.path.join(self.save_dir, file_name)
-        with open(path, "wb") as f:
-            f.write(content)
+
+        # In Docker Compose, OFFICIAL_FILE_PATH and RAW_FILES_DIR can refer to
+        # the same mounted file. Reuse that file in place instead of reopening it
+        # for writing (which fails for read-only mounts/files and is unnecessary).
+        same_source_file = False
+        if local_source_path:
+            try:
+                same_source_file = os.path.samefile(local_source_path, path)
+            except OSError:
+                same_source_file = (
+                    os.path.normcase(os.path.abspath(local_source_path))
+                    == os.path.normcase(os.path.abspath(path))
+                )
+        if not same_source_file:
+            with open(path, "wb") as f:
+                f.write(content)
+
         self.last_file = {
             "file_name": file_name,
             "file_path": path,
