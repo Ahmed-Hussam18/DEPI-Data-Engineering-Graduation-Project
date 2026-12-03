@@ -133,6 +133,21 @@ Restore on a fresh stack (bash; Windows PowerShell 5.1 does not support `<`, use
     docker compose exec -T postgres pg_restore -U eco_admin -d eco --clean --if-exists < backups/eco_real_backup.dump
 
 Tested on 2026-12-02 in a Codespace on an empty stack: exit code 0, the same row counts as above, `reader` sees `serving.v_latest_prices` (14 rows) and is denied on `dwh`, and `GET /prices/latest` returns the prices.
+
+### Local isolated restore + R2 staging validation (2026-12-03)
+
+Separately from the Codespace test above, the same dump was verified locally on an isolated PostgreSQL **16.15** container (own volume, host port 25432, fresh empty `eco`; the archive carries no `CREATE ROLE`, so `etl_user` / `reader` were created `NOLOGIN` in the test instance only). The dump SHA-256 was re-verified before use: `79CCB8132D4EFDAD8BC1B0A721DAC813B76DEF3B601D0162C547225D1E0F0454` (606,150 bytes).
+
+- `pg_restore --exit-on-error -U eco_admin -d eco /tmp/eco_real_backup.dump` exited **0** with no errors (no `--clean` needed: the test database was empty).
+- Restored row counts, exact match: `raw.html_pages` 45, `raw.api_responses` 4, `raw.files` 0, `staging.products` 15, `staging.prices_clean` 28, `dwh.fact_price` 28, `dwh.fact_gold_fx` 7, `dwh.fact_indicator` 66. All five schemas and all 9 `serving` views were restored. Restored tables are owned by `etl_user`, and the `reader` ACLs on `serving` were preserved.
+- Read-only dry run of the pure rebuild (`build_static_site_staging()`): 45 pages in -> 15 products / 28 prices / 0 rejected (3 skipped: product 1671 out of stock). Products and prices checksums matched the restored staging exactly after schema-scale normalization (`unit_price NUMERIC(12,4)` rounds on insert, so the raw-float value is stored already rounded).
+- Actual loader, twice: `load_static_site_staging(run_id=...)` on runs 10 and 11 in `ops.pipeline_runs` (dag_id `r2_restore_validation`): both wrote **28 rows**, both `success`, no error message; `ops.records_rejected` stayed empty for both runs.
+- Idempotency: baseline == run 1 == run 2 by SHA-256 checksums for both `staging.products` and `staging.prices_clean`.
+- Product 1671 is in `staging.products` (1 row) and has no price row (out of stock). `raw.html_pages` (45) and `dwh.fact_price` (28) were not changed by the loader, and no other source's staging rows were touched.
+- The production database was never touched: everything ran against the isolated instance only.
+
+This proves the R2 part of task 7.8 (the backup restores cleanly and the scraper/staging path works from the restored data). The other roles' fallbacks and the checklist tick remain open.
+
 ## Verified on real data
 
 ### Prices and basket index (R2 Metro sample, 2026-11-26)
