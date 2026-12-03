@@ -49,3 +49,11 @@ Executed in `post_load_checks` after `load`. Failures are logged to `ops.quality
 ## Verification & Tests
 - Unit tests: `tests/test_r4_quality.py` (pre-load checks, post-load warnings, and `ops_log` helpers).
 - Airflow CLI check: `docker exec eco_airflow_scheduler airflow dags list-import-errors`
+## Backup & Restore Validation (Task 7.8 — R4)
+- **Local full backup:** `backups/eco_real_backup.dump` (`pg_dump -Fc`, gitignored via `/backups/*.dump` per task `8.12`), SHA-256 `0E27E508A6CBE4762E4A36601832CA076768DF9BD2904B50F40E413CBC078F98` (`1,309,340` bytes), containing all 4 sources (`raw.api_responses`: 15, `raw.html_pages`: 105, `raw.files`: 3, `dwh.fact_price`: 42, `dwh.fact_gold_fx`: 42, `dwh.fact_indicator`: 494).
+- **Windows PowerShell dump note:** Create the archive inside the container (`pg_dump -Fc -f /tmp/eco_real_backup.dump`) and copy it out with `docker cp`, because PowerShell `>` redirection corrupts binary `.dump` files.
+- **Isolated restore & R4 pipeline validation (2026-12-03):** Restored into an isolated `postgres:16` container (`eco_pg_restore_test`, after creating `etl_user` and `reader` `NOLOGIN` roles; production DB untouched):
+  - `pg_restore --exit-on-error` exited `0` with exact row-count parity across `raw.*`, `staging.*`, and `dwh.*`.
+  - Ran R4's downstream path (`ops_log.start_run`, `run_pre_load_checks`, `sql/load/load_*.sql`, `run_post_load_checks`, `ops_log.finish_run`) for all 4 sources (`fx_gold`, `static_site`, `world_bank`, `official_file`; `run_id` 29–32): all 4 finished `success`, `26/26` quality checks passed (`16` critical `pre_load` + `10` warning `post_load`), and `dwh` fact counts remained idempotent (`42`, `42`, `494`).
+  - Simulated a source outage (`run_id` 33, `r4_restore_outage_sim`): `ops_log.finish_run(..., "failed", error_message="simulated source outage")` recorded `'failed'` in `ops.pipeline_runs` without altering restored warehouse data.
+  - On live DAG failures (including fast-fail `ChallengeDetectedError` in `extract_and_validate`), `_on_failure` logs `'failed'` to `ops.pipeline_runs` while keeping prior `dwh.*` / `serving.*` data intact for the demo.
