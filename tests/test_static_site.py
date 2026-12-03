@@ -23,9 +23,10 @@ ROW_KEYS = {"source", "product_id", "product_name", "category", "unit",
 
 
 class FakeResponse:
-    def __init__(self, status_code=200, text=""):
+    def __init__(self, status_code=200, text="", headers=None):
         self.status_code = status_code
         self.text = text
+        self.headers = headers or {}
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -153,6 +154,89 @@ def test_blocked_status_stops_the_run(status):
         connector.fetch()
     assert str(status) in str(excinfo.value) and third in str(excinfo.value)
     assert [c[0] for c in session.calls][-1] == third  # 4th url never requested
+
+
+# --------------------------------------------------- CAPTCHA / challenge (7.9)
+
+def captcha_html(variant="cf"):
+    """A challenge page answered with HTTP 200, per variant (distinct
+    vendor signatures; no generic keyword that could false-positive)."""
+    if variant == "cf":
+        return ("<html><head><title>Just a moment...</title></head><body>"
+                "<script src='/cdn-cgi/challenge-platform/h/b/orchestrate'></script>"
+                "</body></html>")
+    if variant == "turnstile":
+        return "<div class='cf-turnstile' data-sitekey='0x4AAA'></div>"
+    if variant == "recaptcha":
+        return ("<script src='https://www.google.com/recaptcha/api.js'></script>"
+                "<div class='g-recaptcha'></div>")
+    if variant == "hcaptcha":
+        return "<script src='https://js.hcaptcha.com/1/api.js'></script>"
+    if variant == "attention":
+        return ("<html><head><title>Attention Required! | Cloudflare</title>"
+                "</head><body>Sorry, you have been blocked.</body></html>")
+    raise ValueError(variant)
+
+
+@pytest.mark.parametrize("variant", ["cf", "turnstile", "recaptcha",
+                                     "hcaptcha", "attention"])
+def test_captcha_page_with_http_200_stops_the_run(variant):
+    pages = {e["url"]: {"status_code": 200, "text": "ok"} for e in BASKET}
+    pages[BASKET[0]["url"]] = {"status_code": 200, "text": captcha_html(variant)}
+    session = FakeSession(pages)
+    connector, _sleeps = make_connector(session)
+    with pytest.raises(RuntimeError) as excinfo:
+        connector.fetch()
+    assert "CAPTCHA" in str(excinfo.value) or "challenge" in str(excinfo.value)
+
+
+def test_challenge_cf_mitigated_header_stops_the_run():
+    first = BASKET[0]["url"]
+    pages = {e["url"]: {"status_code": 200, "text": "ok"} for e in BASKET}
+    pages[first] = {"status_code": 200, "text": "ok",
+                    "headers": {"cf-mitigated": "challenge"}}
+    session = FakeSession(pages)
+    connector, _sleeps = make_connector(session)
+    with pytest.raises(RuntimeError, match="CAPTCHA"):
+        connector.fetch()
+
+
+def test_no_page_requested_after_challenge_detected():
+    first = BASKET[0]["url"]
+    pages = {e["url"]: {"status_code": 200, "text": "ok"} for e in BASKET}
+    pages[first] = {"status_code": 200, "text": captcha_html("cf")}
+    session = FakeSession(pages)
+    connector, _sleeps = make_connector(session)
+    with pytest.raises(RuntimeError):
+        connector.fetch()
+    assert [c[0] for c in session.calls] == [first]  # second page never requested
+
+
+def test_no_challenge_in_normal_product_page():
+    connector, _sleeps = make_connector(ok_session())
+    assert len(connector.fetch()) == 15  # every page fetched, nothing flagged
+
+
+def test_real_page_mentions_of_cloudflare_do_not_trigger():
+    """The real product pages all contain the plain word 'cloudflare'
+    (the site sits behind Cloudflare) - that alone must never stop a run."""
+    real_like = ("<html><head><title>Al Doha Fine Flour - 1Kg</title></head>"
+                 "<body><script src='/cdn-cgi/scripts/5c5dd728/cloudflare-static/"
+                 "email-decode.min.js'></script></body></html>")
+    pages = {e["url"]: {"status_code": 200, "text": real_like} for e in BASKET}
+    connector, _sleeps = make_connector(FakeSession(pages))
+    assert len(connector.fetch()) == 15
+
+
+def test_challenge_detection_never_uses_the_network():
+    """The detector runs on the already-fetched response only; the connector
+    is built with an empty FakeSession so any HTTP GET would fail the test."""
+    connector = StaticSiteConnector(session=FakeSession({}))
+    # local string checks on synthetic responses - no request made at all
+    assert not connector._looks_like_challenge(FakeResponse(200, "plain page"))
+    assert connector._looks_like_challenge(FakeResponse(200, captcha_html("cf")))
+    assert connector._looks_like_challenge(
+        FakeResponse(200, "ok", headers={"cf-mitigated": "challenge"}))
 
 
 def test_network_error_is_recorded_not_fatal():

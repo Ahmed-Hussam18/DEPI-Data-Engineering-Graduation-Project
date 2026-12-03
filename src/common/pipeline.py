@@ -21,6 +21,7 @@ from airflow.exceptions import AirflowFailException
 from airflow.operators.python import PythonOperator
 
 from src.common import ops_log
+from src.connectors.base import ChallengeDetectedError
 from src.quality.checks import run_post_load_checks, run_pre_load_checks
 
 log = logging.getLogger(__name__)
@@ -70,7 +71,14 @@ def make_source_dag(dag_id, source, connector_cls, staging_fn, staging_table,
         return run_id
 
     def extract_and_validate(ti):
-        valid, rejected = connector_cls().run(store=True)   # fetch + raw + parse + validate
+        try:
+            valid, rejected = connector_cls().run(store=True)   # fetch + raw + parse + validate
+        except ChallengeDetectedError as exc:
+            # A CAPTCHA / anti-bot challenge is a deliberate stop, not a
+            # transient error: fail the task for good instead of burning
+            # retries (and fresh HTTP requests) against a wall.
+            log.error("CAPTCHA / challenge detected for source=%s: %s", source, exc)
+            raise AirflowFailException(str(exc)) from exc
         ops_log.log_rejected_rows(source, "validate", rejected, _run_id(ti))
         log.info("Extracted source=%s valid=%d rejected=%d", source, len(valid), len(rejected))
         return {"valid": len(valid), "rejected": len(rejected)}

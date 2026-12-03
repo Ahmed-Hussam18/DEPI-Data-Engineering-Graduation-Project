@@ -1,0 +1,209 @@
+"""CAPTCHA retry-handling tests (task 7.9 follow-up).
+
+Connector level (always runs, no Airflow needed):
+  - the challenge is raised as ChallengeDetectedError (a RuntimeError subclass),
+  - HTTP 403 / 429 keep raising a PLAIN RuntimeError (so they keep the normal
+    Airflow retry policy - only the challenge is converted to a hard fail).
+
+DAG factory level (runs only where Airflow is installed, e.g. the Airflow
+image; skipped locally with a clear reason):
+  - extract_and_validate converts ChallengeDetectedError into
+    AirflowFailException => the task fails for good without retries,
+  - a plain RuntimeError still propagates as-is (retriable),
+  - the retry policy of ALL sources is unchanged (retries=3, 5 min).
+
+Everything runs on fakes: no DAG is executed, no HTTP request is made.
+"""
+from datetime import timedelta
+
+import pytest
+
+from src.connectors.base import (
+    BaseConnector,
+    ChallengeDetectedError,
+)
+
+# ---------------------------------------------------------------- fakes
+
+
+class FakeResponse:
+    def __init__(self, status_code=200, text="", headers=None):
+        self.status_code = status_code
+        self.text = text
+        self.headers = headers or {}
+
+
+class FakeSession:
+    def __init__(self, pages):
+        self.pages = pages
+        self.calls = []
+
+    def get(self, url, headers=None, timeout=None):
+        self.calls.append(url)
+        page = self.pages[url]
+        if isinstance(page, Exception):
+            raise page
+        return FakeResponse(**page)
+
+
+def page_html(pid):
+    return (f"<html><head>"
+            f'<meta content="{pid}" property="product:retailer_item_id"/>'
+            f'<meta content="Item {pid}" property="og:title"/>'
+            f'<meta content="10.5" property="product:price:amount"/>'
+            f'<meta content="EGP" property="product:price:currency"/>'
+            f'<meta content="in stock" property="product:availability"/>'
+            f"</head></html>")
+
+
+CF_PAGE = ("<html><head><title>Just a moment...</title></head><body>"
+           "<script src='/cdn-cgi/challenge-platform/h/b/orchestrate'></script>"
+           "</body></html>")
+
+# ------------------------------------------------- connector level (R2)
+
+
+def make_connector(session):
+    from src.connectors.static_site import StaticSiteConnector
+
+    sleeps = []
+    connector = StaticSiteConnector(session=session, sleep=sleeps.append)
+    return connector, sleeps
+
+
+def full_basket(first_page_override):
+    from src.connectors.static_site import BASKET
+
+    pages = {e["url"]: {"status_code": 200, "text": page_html(e["product_id"])}
+             for e in BASKET}
+    pages.update(first_page_override)
+    return pages
+
+
+def test_captcha_raises_challenge_detected_error():
+    """The challenge must surface as ChallengeDetectedError so the DAG layer
+    can recognise it specifically (and convert it to a hard fail)."""
+    from src.connectors.static_site import BASKET
+
+    session = FakeSession(full_basket(
+        {BASKET[0]["url"]: {"status_code": 200, "text": CF_PAGE}}))
+    connector, _sleeps = make_connector(session)
+    with pytest.raises(ChallengeDetectedError) as excinfo:
+        connector.fetch()
+    assert isinstance(excinfo.value, RuntimeError)   # backwards compatible
+    assert "CAPTCHA" in str(excinfo.value)
+
+
+def test_403_and_429_stay_plain_runtime_error():
+    """Blocked statuses keep the OLD behavior: a plain RuntimeError, NOT
+    ChallengeDetectedError - so they keep the normal retry policy."""
+    from src.connectors.static_site import BASKET
+
+    for status in (403, 429):
+        session = FakeSession(full_basket(
+            {BASKET[0]["url"]: {"status_code": status, "text": "blocked"}}))
+        connector, _sleeps = make_connector(session)
+        with pytest.raises(RuntimeError) as excinfo:
+            connector.fetch()
+        assert not isinstance(excinfo.value, ChallengeDetectedError)
+        assert str(status) in str(excinfo.value)
+
+
+def test_normal_product_page_raises_nothing():
+    from src.connectors.static_site import BASKET
+
+    connector, _sleeps = make_connector(FakeSession(full_basket({})))
+    assert len(connector.fetch()) == len(BASKET)
+
+
+# ------------------------------------------------- DAG factory level (R4)
+
+
+def build_dag(connector_cls, dag_id="test_captcha_dag"):
+    pytest.importorskip("airflow", reason="DAG factory tests need Airflow")
+    from src.common.pipeline import make_source_dag
+
+    def staging_fn(run_id=None):        # never called on the failure paths
+        return 0
+
+    return make_source_dag(
+        dag_id=dag_id, source="static_site", connector_cls=connector_cls,
+        staging_fn=staging_fn, staging_table="staging.prices_clean",
+        fact_table="dwh.fact_price", load_sql="load_prices.sql",
+    )
+
+
+class _FakeTI:
+    def xcom_pull(self, task_ids=None):
+        return None
+
+
+class _FakeStoreConnector(BaseConnector):
+    """Connector whose run() raises the configured exception; store_raw is a
+    no-op so nothing touches a database and nothing touches the network."""
+    name = "static_site"
+
+    def __init__(self, exc):
+        self.exc = exc
+
+    def fetch(self):
+        raise self.exc
+
+    def store_raw(self, raw):
+        pass
+
+    def parse(self, raw):
+        return []
+
+    def validate(self, rows):
+        return [], []
+
+
+def test_challenge_becomes_airflow_fail_exception():
+    """CAPTCHA => AirflowFailException => the task fails for good and Airflow
+    does NOT schedule retries (that is AirflowFailException's contract)."""
+    pytest.importorskip("airflow", reason="DAG factory tests need Airflow")
+    from airflow.exceptions import AirflowFailException
+
+    dag = build_dag(lambda: _FakeStoreConnector(
+        ChallengeDetectedError("static_site: CAPTCHA challenge at ...")))
+    task = dag.task_dict["extract_and_validate"]
+    with pytest.raises(AirflowFailException) as excinfo:
+        task.python_callable(_FakeTI())
+    assert "CAPTCHA" in str(excinfo.value)
+
+
+def test_plain_error_is_not_converted_keeps_retry_policy():
+    """Any other error propagates as-is (NOT AirflowFailException), so it
+    keeps the normal retry policy (retries=3, retry_delay=5 min)."""
+    pytest.importorskip("airflow", reason="DAG factory tests need Airflow")
+    from airflow.exceptions import AirflowFailException
+
+    dag = build_dag(lambda: _FakeStoreConnector(RuntimeError("transient boom")))
+    task = dag.task_dict["extract_and_validate"]
+    with pytest.raises(RuntimeError) as excinfo:
+        task.python_callable(_FakeTI())
+    assert not isinstance(excinfo.value, AirflowFailException)
+    assert "transient boom" in str(excinfo.value)
+
+
+def test_retry_policy_of_all_sources_unchanged():
+    """Building the factory for every source still yields retries=3 and a
+    5-minute delay - the CAPTCHA change touches nothing else."""
+    pytest.importorskip("airflow", reason="DAG factory tests need Airflow")
+    from src.connectors.fx_gold import FxGoldConnector
+    from src.connectors.official_file import OfficialFileConnector
+    from src.connectors.static_site import StaticSiteConnector
+    from src.connectors.world_bank import WorldBankConnector
+
+    cases = [
+        ("fx_gold", FxGoldConnector),
+        ("world_bank", WorldBankConnector),
+        ("official_file", OfficialFileConnector),
+        ("static_site", StaticSiteConnector),
+    ]
+    for source, connector_cls in cases:
+        dag = build_dag(connector_cls, dag_id=f"test_retry_{source}")
+        assert dag.default_args["retries"] == 3, source
+        assert dag.default_args["retry_delay"] == timedelta(minutes=5), source
+        assert dag.default_args["on_failure_callback"] is not None, source
