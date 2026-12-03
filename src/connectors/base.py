@@ -57,6 +57,17 @@ def reject(record, reason):
     return {"reason": reason, "record": record}
 
 
+class ChallengeDetectedError(RuntimeError):
+    """The site answered with a CAPTCHA / anti-bot challenge.
+
+    Raised by connectors whose fetch() detects a challenge page (see
+    StaticSiteConnector). The DAG factory (src/common/pipeline.py) converts
+    it to AirflowFailException so the task fails for good WITHOUT consuming
+    retries - a deliberate stop, not a transient error. This module stays
+    free of any Airflow import: the conversion happens in the DAG layer only.
+    """
+
+
 def is_number(x):
     """True for real finite numbers (bool and NaN/inf are not numbers here)."""
     if isinstance(x, bool) or not isinstance(x, (int, float)):

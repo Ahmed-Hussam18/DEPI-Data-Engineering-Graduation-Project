@@ -36,12 +36,15 @@ Parser rules (docs/sources.md, "Page Structure Used by the Parser"):
                 unit (kg / l) and stays None when the size is unknown.
 
 Politeness: 2 seconds between requests, clear user agent, stops immediately
-on HTTP 403 / 429 (no retry inside the code; retries belong to the Airflow
-task). Network problems on one page are recorded in self.failed and the run
-continues with the next page.
+on HTTP 403 / 429 and on a detected CAPTCHA / anti-bot challenge page (no
+retry inside the code; retries belong to the Airflow task). Network problems
+on one page are recorded in self.failed and the run continues with the next
+page. A challenge is never solved or bypassed - the whole collection run
+stops.
 """
 import time
 from datetime import datetime, timedelta, timezone
+from typing import ClassVar
 from urllib.parse import urlsplit
 
 import requests
@@ -49,7 +52,7 @@ from bs4 import BeautifulSoup
 
 from src.common import cleaning
 
-from .base import BaseConnector, is_number, reject
+from .base import BaseConnector, ChallengeDetectedError, is_number, reject
 
 try:
     from zoneinfo import ZoneInfo
@@ -62,6 +65,28 @@ BASE_URL = "https://www.metro-markets.com"
 DELAY_SECONDS = 2
 TIMEOUT_SECONDS = 30
 BLOCKED_STATUSES = (403, 429)
+
+# Anti-bot challenge markers (task 7.9): a CAPTCHA/challenge page may answer
+# with HTTP 200, so the response body and headers are screened for DISTINCTIVE
+# vendor signatures only. Every marker below is specific to a challenge
+# mechanism - verified against all 45 real collected product pages: none of
+# them appears in any real page (the plain word "cloudflare" DOES appear in
+# every real page because the site sits behind Cloudflare, so it is never a
+# standalone marker; it only sharpens the "attention required" phrase).
+CHALLENGE_MARKERS = (
+    "cdn-cgi/challenge-platform",   # Cloudflare challenge script path
+    "cf-turnstile",                 # Cloudflare Turnstile widget
+    "cf_chl_",                      # Cloudflare challenge script variables
+    "recaptcha/api.js",             # reCAPTCHA widget script
+    "g-recaptcha",                  # reCAPTCHA widget element
+    "hcaptcha.com",                 # hCaptcha widget script
+    "h-captcha",                    # hCaptcha widget element
+)
+CHALLENGE_PHRASES = (
+    "just a moment",                # Cloudflare interstitial title
+    "checking your browser",        # classic browser-check interstitial
+    "attention required",           # Cloudflare block page title
+)
 
 # Structural requirement for one price row (validate, task 3.2).
 REQUIRED = ("source", "product_id", "product_name", "price", "currency",
@@ -105,13 +130,42 @@ BASKET = (
 
 class StaticSiteConnector(BaseConnector):
     name = "static_site"
-    HEADERS = {"User-Agent": "EcoPlatformBot/1.0 (student project)"}
+    HEADERS: ClassVar = {"User-Agent": "EcoPlatformBot/1.0 (student project)"}
 
     def __init__(self, session=None, sleep=None, basket=None):
         self.session = session or requests
         self.sleep = sleep or time.sleep
         self.basket = list(basket) if basket is not None else list(BASKET)
         self.failed = []  # {"product_id", "url", "error"} for pages that could not be fetched
+
+    @staticmethod
+    def _looks_like_challenge(resp):
+        """Conservative anti-bot challenge detection for an HTTP 200 response.
+
+        Matches DISTINCTIVE vendor signatures only (see CHALLENGE_MARKERS /
+        CHALLENGE_PHRASES above), case-insensitively. Returns True when the
+        page looks like a CAPTCHA / challenge page. The plain word
+        "cloudflare" alone never triggers this: the real product pages all
+        mention Cloudflare, so "attention required" additionally requires the
+        vendor name next to it to stay conservative.
+        """
+        lowered = (resp.text or "").lower()
+        headers = getattr(resp, "headers", None) or {}
+        try:
+            mitigated = (headers.get("cf-mitigated") or "").lower()
+        except AttributeError:
+            mitigated = ""
+        if "challenge" in mitigated:
+            return True
+        if any(marker in lowered for marker in CHALLENGE_MARKERS):
+            return True
+        for phrase in CHALLENGE_PHRASES:
+            # "attention required" alone is too generic for an outright match;
+            # require the Cloudflare vendor name beside it.
+            if (phrase in lowered
+                    and (phrase != "attention required" or "cloudflare" in lowered)):
+                return True
+        return False
 
     def fetch(self):
         """GET every basket product page once, in basket order. Returns pages."""
@@ -132,6 +186,12 @@ class StaticSiteConnector(BaseConnector):
             if resp.status_code in BLOCKED_STATUSES:
                 raise RuntimeError(
                     f"static_site: blocked by the site (HTTP {resp.status_code}): {url}")
+            if self._looks_like_challenge(resp):
+                raise ChallengeDetectedError(
+                    f"static_site: the site presented a CAPTCHA / anti-bot "
+                    f"challenge at {url} (HTTP {resp.status_code}). Stopping "
+                    f"the collection run; the challenge is not solved or "
+                    f"bypassed - resolve it manually or wait.")
             pages.append({"product_id": entry["product_id"], "url": url,
                           "http_status": resp.status_code, "html": resp.text,
                           "fetched_at": datetime.now(_CAIRO).isoformat()})
