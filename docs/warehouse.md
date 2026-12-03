@@ -113,40 +113,62 @@ File `65` was written by R1 (tasks 6.4 and 6.5) and reviewed and merged by R3.
 
 ## Backup for the demo (task 7.8)
 
-If a source is down during the demo, the database can be restored from a backup of a real run.
+### Current validated full-source backup
 
-- File: `eco_real_backup.dump` (pg_dump custom format, about 590 KB). It is NOT in the repository (8.12: no raw data on GitHub); R3 keeps it. SHA-256: `79CCB8132D4EFDAD8BC1B0A721DAC813B76DEF3B601D0162C547225D1E0F0454`.
-- Content (taken on 2026-12-01 after real runs of `metro_daily`, `fx_gold_daily` and `world_bank_weekly`): `raw.html_pages` 45 rows, `raw.api_responses` 4, `dwh.fact_price` 28, `dwh.fact_gold_fx` 7, `dwh.fact_indicator` 66.
-- The official file (CBE) is not in it: the CBE site answered the download with `403 Forbidden` from the Codespace, so `official_file_monthly` failed at `extract_and_validate`.
+The current full-source demo fallback is the local file `backups/eco_real_backup.dump` in PostgreSQL custom format (`pg_dump -Fc`). The binary archive is intentionally **not committed to Git** under the `/backups/*.dump` ignore rule (task 8.12).
 
-Create it (bash; `.gitignore` excludes `/backups/*.dump`, so the dump cannot be committed by mistake):
+- Latest full backup verified by R4 on 2026-12-03: SHA-256 `0E27E508A6CBE4762E4A36601832CA076768DF9BD2904B50F40E413CBC078F98`, size `1,309,340` bytes.
+- Contents: `raw.api_responses` 15 rows, `raw.html_pages` 105 rows, `raw.files` 3 rows, `dwh.fact_price` 42 rows, `dwh.fact_gold_fx` 42 rows, and `dwh.fact_indicator` 494 rows. This snapshot includes all four sources, including the CBE official-file source.
+- The earlier 2026-12-01 archive (SHA-256 `79CCB8132D4EFDAD8BC1B0A721DAC813B76DEF3B601D0162C547225D1E0F0454`, 606,150 bytes) is historical evidence only. It has `raw.files` = 0 and does **not** contain the CBE source; do not use it as the current full-source demo archive.
 
-    mkdir -p backups
-    docker compose exec -T postgres pg_dump -U eco_admin -d eco -Fc > backups/eco_real_backup.dump
+### Restore and end-to-end validation
 
-WARNING: the restore below starts with `docker compose down -v`, which DELETES all volumes of the current Compose project (PostgreSQL data, Grafana data, Airflow logs). Run it only on a new test stack that can be wiped, never on a stack that holds data you need.
+- On 2026-12-03, R4 restored the current full-source archive into a separate, disposable `postgres:16` container named `eco_pg_restore_test`. `pg_restore --exit-on-error` exited `0`; the active project database and its volumes were not touched.
+- Restored row counts matched the archive. The downstream pipeline/load path was run for `fx_gold`, `static_site`, `world_bank`, and `official_file`: all four runs succeeded, with `26/26` quality checks passed (16 critical pre-load checks and 10 post-load warning checks).
+- Warehouse fact counts remained `fact_price=42`, `fact_gold_fx=42`, and `fact_indicator=494` after a simulated source outage. The simulated run was logged as `failed` in `ops.pipeline_runs` and did not alter the restored warehouse data.
+- R2 independently verified the restored Metro raw data: 45 HTML pages rebuilt to 15 products / 28 prices; the loader wrote 28 rows on each of two runs, and staging checksums stayed identical across the baseline and both runs (idempotent). Product 1671 remained out of stock with no price row.
+- R1's CBE fallback is documented through `OFFICIAL_FILE_PATH`; `tests/test_official_cbe_cpi.py` covers the local-file fallback and clear failure when no local file is configured. The restored full-source archive also contains 3 `raw.files` rows, and the `official_file` restored pipeline passed validation.
 
-Restore on a fresh stack (bash; Windows PowerShell 5.1 does not support `<`, use Git Bash, WSL or the Codespace):
+### Shared copy and presentation handoff — verified
 
-    docker compose down -v
-    docker compose up -d --build
-    docker compose exec -T postgres pg_restore -U eco_admin -d eco --clean --if-exists < backups/eco_real_backup.dump
+The team shared the full-source archive in the following folder:
 
-Tested on 2026-12-02 in a Codespace on an empty stack: exit code 0, the same row counts as above, `reader` sees `serving.v_latest_prices` (14 rows) and is denied on `dwh`, and `GET /prices/latest` returns the prices.
+- **Folder:** [Team backup folder](https://drive.google.com/drive/folders/1O-u_dPB6MqnOICOzNCt_DY_t5YcwQLYS?usp=drive_link)
+- **File:** `eco_real_backup.dump`
+- **Size:** `1,309,340` bytes
+- **SHA-256:** `0E27E508A6CBE4762E4A36601832CA076768DF9BD2904B50F40E413CBC078F98`
 
-### Local isolated restore + R2 staging validation (2026-12-03)
+On 2026-12-03, R2 downloaded the shared copy and independently checked the uploaded local file in the review session. The measured size was exactly `1,309,340` bytes and the locally computed SHA-256 exactly matched the expected value above. The file was identified as a PostgreSQL custom database dump. This confirms that the presentation-side downloaded copy matches the team-reported full-source archive, rather than the older incomplete `79CC...` archive.
 
-Separately from the Codespace test above, the same dump was verified locally on an isolated PostgreSQL **16.15** container (own volume, host port 25432, fresh empty `eco`; the archive carries no `CREATE ROLE`, so `etl_user` / `reader` were created `NOLOGIN` in the test instance only). The dump SHA-256 was re-verified before use: `79CCB8132D4EFDAD8BC1B0A721DAC813B76DEF3B601D0162C547225D1E0F0454` (606,150 bytes).
+R4 also reports a successful restore into a temporary database. The restored `staging.indicators_clean` contained 428 `official_file` (CBE) rows and 66 `world_bank` rows (494 total, matching the live `fact_indicator` count); `official_file_monthly` had 3 successful runs.
 
-- `pg_restore --exit-on-error -U eco_admin -d eco /tmp/eco_real_backup.dump` exited **0** with no errors (no `--clean` needed: the test database was empty).
-- Restored row counts, exact match: `raw.html_pages` 45, `raw.api_responses` 4, `raw.files` 0, `staging.products` 15, `staging.prices_clean` 28, `dwh.fact_price` 28, `dwh.fact_gold_fx` 7, `dwh.fact_indicator` 66. All five schemas and all 9 `serving` views were restored. Restored tables are owned by `etl_user`, and the `reader` ACLs on `serving` were preserved.
-- Read-only dry run of the pure rebuild (`build_static_site_staging()`): 45 pages in -> 15 products / 28 prices / 0 rejected (3 skipped: product 1671 out of stock). Products and prices checksums matched the restored staging exactly after schema-scale normalization (`unit_price NUMERIC(12,4)` rounds on insert, so the raw-float value is stored already rounded).
-- Actual loader, twice: `load_static_site_staging(run_id=...)` on runs 10 and 11 in `ops.pipeline_runs` (dag_id `r2_restore_validation`): both wrote **28 rows**, both `success`, no error message; `ops.records_rejected` stayed empty for both runs.
-- Idempotency: baseline == run 1 == run 2 by SHA-256 checksums for both `staging.products` and `staging.prices_clean`.
-- Product 1671 is in `staging.products` (1 row) and has no price row (out of stock). `raw.html_pages` (45) and `dwh.fact_price` (28) were not changed by the loader, and no other source's staging rows were touched.
-- The production database was never touched: everything ran against the isolated instance only.
+The receiver-side size and hash check is complete. The shared archive remains outside Git; only its location and verification evidence are recorded here.
 
-This proves the R2 part of task 7.8 (the backup restores cleanly and the scraper/staging path works from the restored data). The other roles' fallbacks and the checklist tick remain open.
+### Shared-folder access control — confirmed
+
+On 2026-12-04, the project owner confirmed that the shared Google Drive folder is configured with **General access = Restricted** and access is limited to current project-team members. The folder is not shared as “Anyone with the link.” No individual email addresses or private permission details are reproduced in this repository. This access-control confirmation is separate from the receiver-side SHA-256 check, which verifies file integrity.
+
+### Reproducibility and safe handling
+
+Create the archive from the running database and copy it out of the container:
+
+```bash
+mkdir -p backups
+docker compose exec -T postgres pg_dump -U eco_admin -d eco -Fc -f /tmp/eco_real_backup.dump
+docker cp "$(docker compose ps -q postgres):/tmp/eco_real_backup.dump" backups/eco_real_backup.dump
+```
+
+Restore only into a **separate empty test database/container**. Do not run `docker compose down -v` on the active project stack as a restore shortcut: it deletes the active PostgreSQL, Grafana, and Airflow volumes. The verified procedure uses a disposable `postgres:16` container; remove that test container after validation. Never replace or wipe the live project database to rehearse the demo.
+
+### Team progress record
+
+- **R1:** CBE manual-file fallback via `OFFICIAL_FILE_PATH` documented and covered by the local-fallback test.
+- **R2:** restored raw-to-staging rebuild and idempotent loader verified.
+- **R3:** backup/restore procedure documented; dump files excluded from Git and destructive restore behavior explicitly guarded.
+- **R4:** full-source archive restored; all four source load paths and quality checks verified; simulated outage preserved the warehouse snapshot.
+- **R5 / platform handling:** the archive remains outside the repository, and restore verification was performed in an isolated disposable database/container.
+
+The technical backup, restore, and team handoff requirements for **Task 7.8 are complete**: the full-source archive is documented, available in the shared team folder, and independently verified by the presentation-side recipient using the expected size and SHA-256. The binary archive remains outside Git. **Task 7.9's engineering review was completed separately and PR #66 was approved by R4 and merged**; Metro Markets' written approval and its date, approved scope, and internal correspondence reference are confirmed complete and verified by the team. Private correspondence is not published in the repository.
 
 ## Verified on real data
 
