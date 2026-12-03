@@ -13,6 +13,11 @@ logs/
 pgdata/
 *.log
 
+# official CBE file kept on the host (manual fallback, tasks 7.8/4.11):
+# ignore the actual CPI file(s), keep the folder tracked via .gitkeep
+data/raw_files/*
+!data/raw_files/.gitkeep
+
 # editors / OS
 .vscode/
 .idea/
