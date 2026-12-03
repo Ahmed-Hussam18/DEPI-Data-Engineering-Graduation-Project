@@ -39,6 +39,12 @@ prepared); posting it on Issue #64 remains an open action.
 
 ## Findings / follow-up
 
+1. **Metro raw snapshot atomicity (additional hardening):** `StaticSiteConnector.run()` now validates the complete 15-product HTTP-200 basket before writing anything to `raw.html_pages`. `raw_store.store_html_pages()` writes the entire batch in one database transaction. A partial network failure, non-200 response, invalid row, or database insert failure cannot leave a partial batch in raw storage for a later staging rebuild. Regression tests cover partial fetches, non-200/invalid pages, and transaction rollback.
+2. **Validation observability:** rejected Metro rows are written to `ops.records_rejected` before an incomplete snapshot raises `IncompleteExtractionError`, so failed attempts retain diagnostic evidence.
+3. **CI hardening:** the Airflow test job installs pytest without `--user` inside the Airflow virtualenv and uses a writable temporary `AIRFLOW_HOME` / log directory. Airflow tests validate actual production DAG settings and parse source DAG files without requiring a metadata database.
+
+
+
 1. **Metro operational decision:** retain the bounded 15-product scraper with one retry for transient failures; every product must validate before transform/load; 403/429/CAPTCHA remain immediate no-retry stops. Written permission has not been obtained and remains an external follow-up before expanding the scraper's scope.
 2. **CBE operational decision:** manual-only by default through `OFFICIAL_FILE_PATH`. Automated HTTP download is disabled unless `OFFICIAL_FILE_AUTO_DOWNLOAD=true` is deliberately configured after an approved access decision. Written permission has not been obtained.
 3. **Open historical question (not invented):** R4's database showed 120 `raw.html_pages` rows (8 fetches per URL) against 7 joined `metro_daily` runs. A separate SELECT-only check found one historical orphan 15-page batch without a matching pipeline run, but does not explain R4's exact timestamps.
