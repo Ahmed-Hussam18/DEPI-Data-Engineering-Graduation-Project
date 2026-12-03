@@ -639,20 +639,26 @@ def test_store_raw_saves_complete_batch_with_fetch_timestamps(monkeypatch):
 def test_run_stores_parses_and_validates(monkeypatch):
     saved = []
     from src.common import raw_store
-    monkeypatch.setattr(raw_store, "store_html_page",
-                        lambda **kw: saved.append(kw))
+    monkeypatch.setattr(
+        raw_store, "store_html_pages",
+        lambda source, pages: saved.append((source, list(pages))),
+    )
 
     connector, _sleeps = make_connector(ok_session())
     valid, rejected = connector.run(store=True)
-    assert len(saved) == 15                       # raw saved first
-    assert all(s["collected_at"] for s in saved)  # fetch instant reaches raw_store
-    assert len(valid) == 15 and rejected == []    # rows parsed from the pages
+    assert len(saved) == 1  # the 15 pages are persisted as one atomic batch
+    source, batch = saved[0]
+    assert source == "static_site"
+    assert len(batch) == 15
+    assert all(page["fetched_at"] for page in batch)
+    assert len(valid) == 15 and rejected == []  # rows parsed from the pages
     for row in valid:
         assert row["source"] == "static_site"
         assert set(row) == ROW_KEYS
         assert datetime.fromisoformat(row["observed_at"])  # Cairo ISO stamp
-    again, rejected_again = connector.run(store=False)  # fresh fetch: new stamp
+    again, rejected_again = connector.run(store=False)  # fresh fetch: no persistence
     assert len(again) == 15 and rejected_again == []
+    assert len(saved) == 1
 
 
 def test_run_does_not_persist_partial_fetch(monkeypatch):
