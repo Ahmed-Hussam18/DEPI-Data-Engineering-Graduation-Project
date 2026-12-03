@@ -4,7 +4,7 @@ import tempfile
 
 import pytest
 
-from src.connectors.base import SourceBlockedError
+from src.connectors.base import ManualFileUnavailableError, SourceBlockedError
 from src.connectors.official_file import OfficialFileConnector, normalize_header
 
 
@@ -26,8 +26,10 @@ class _FakeSession:
     def __init__(self, response):
         self.response = response
         self.headers_used = None
+        self.calls = 0
 
     def get(self, url, headers=None, timeout=None):
+        self.calls += 1
         self.headers_used = headers
         return self.response
 
@@ -80,14 +82,14 @@ def test_download_uses_project_user_agent_not_browser_disguise():
 
 def test_blocked_403_raises_source_blocked_error_without_fallback():
     session = _FakeSession(_FakeResponse(403))
-    c = OfficialFileConnector(url="https://www.cbe.org.eg/x.xls", session=session)
+    c = OfficialFileConnector(url="https://www.cbe.org.eg/x.xls", session=session, auto_download=True)
     with pytest.raises(SourceBlockedError):
         c.fetch()
 
 
 def test_blocked_429_raises_source_blocked_error_without_fallback():
     session = _FakeSession(_FakeResponse(429))
-    c = OfficialFileConnector(url="https://www.cbe.org.eg/x.xls", session=session)
+    c = OfficialFileConnector(url="https://www.cbe.org.eg/x.xls", session=session, auto_download=True)
     with pytest.raises(SourceBlockedError):
         c.fetch()
 
@@ -97,7 +99,7 @@ def test_blocked_with_manual_file_falls_back_to_local_copy(tmp_path):
     local.write_bytes(b"PK\x03\x04manual")
     session = _FakeSession(_FakeResponse(403))
     c = OfficialFileConnector(url="https://www.cbe.org.eg/x.xls", session=session,
-                              save_dir=str(tmp_path / "raw"))
+                              save_dir=str(tmp_path / "raw"), auto_download=True)
     c.LOCAL_PATH = str(local)
     info = c.fetch()
     assert os.path.basename(info["file_path"]) == "cpi--monthly_.xls"
@@ -115,11 +117,53 @@ def test_transient_error_keeps_runtime_error(tmp_path):
             raise requests.ConnectionError("connection reset")
 
     c = OfficialFileConnector(url="https://www.cbe.org.eg/x.xls",
-                              session=_BoomSession())
+                              session=_BoomSession(), auto_download=True)
     with pytest.raises(RuntimeError) as excinfo:
         c.fetch()
     assert not isinstance(excinfo.value, SourceBlockedError)
     assert "connection reset" in str(excinfo.value)
+
+
+# ----------------------------------------------- manual-only default behavior
+
+def test_manual_only_is_default_and_never_calls_cbe(monkeypatch, tmp_path):
+    monkeypatch.delenv("OFFICIAL_FILE_AUTO_DOWNLOAD", raising=False)
+    monkeypatch.setattr(OfficialFileConnector, "LOCAL_PATH", None)
+    session = _FakeSession(_FakeResponse(200, content=b"PK\\x03\\x04unused"))
+    c = OfficialFileConnector(url="https://www.cbe.org.eg/x.xls",
+                              session=session, save_dir=str(tmp_path))
+
+    with pytest.raises(ManualFileUnavailableError):
+        c.fetch()
+
+    assert c.auto_download is False
+    assert session.calls == 0
+
+
+def test_manual_only_uses_local_copy_without_http(monkeypatch, tmp_path):
+    monkeypatch.delenv("OFFICIAL_FILE_AUTO_DOWNLOAD", raising=False)
+    local = tmp_path / "cpi--monthly_.xls"
+    local.write_bytes(b"PK\\x03\\x04manual-workbook")
+    session = _FakeSession(_FakeResponse(200, content=b"PK\\x03\\x04unused"))
+    c = OfficialFileConnector(url="https://www.cbe.org.eg/x.xls",
+                              session=session, save_dir=str(tmp_path / "raw"))
+    c.LOCAL_PATH = str(local)
+
+    info = c.fetch()
+
+    assert session.calls == 0
+    assert info["file_name"] == "cpi--monthly_.xls"
+    assert (tmp_path / "raw" / "cpi--monthly_.xls").read_bytes() == local.read_bytes()
+
+
+def test_manual_only_can_be_explicitly_overridden_by_environment(monkeypatch):
+    monkeypatch.setenv("OFFICIAL_FILE_AUTO_DOWNLOAD", "true")
+    session = _FakeSession(_FakeResponse(200, content=b"PK\\x03\\x04approved"))
+    c = OfficialFileConnector(url="https://www.cbe.org.eg/x.xls", session=session)
+
+    assert c.auto_download is True
+    c._download()
+    assert session.calls == 1
 
 
 # ------------------------------------------------- successful download path
@@ -142,7 +186,7 @@ def test_fetch_writes_downloaded_bytes_to_save_dir(tmp_path):
 
     session = _FakeSession(_FakeResponse(200, content=XLS_BYTES))
     c = OfficialFileConnector(url="https://www.cbe.org.eg/x.xls",
-                              session=session, save_dir=str(tmp_path / "raw"))
+                              session=session, save_dir=str(tmp_path / "raw"), auto_download=True)
     info = c.fetch()
     saved = tmp_path / "raw" / "x.xls"
     assert saved.exists(), "fetch() must write the file into save_dir"

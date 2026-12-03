@@ -59,7 +59,7 @@ Known limits (be honest in the demo):
 - Months not published yet are empty cells. We skip them, we do not store NULL.
 - Gaps inside the source file: 2007-09 to 2008-06 and 2009-09 to 2010-06 (those two sheets only hold the first months in the "All Items" row layout we read).
 - The 2006/07 sheet labels August 2006 as "Aug.2007" (typo in the source). The parser takes the year from the fiscal year, not from each label.
-- The CBE firewall answers 403 ("Request Rejected") to bot-like clients. **Compliance decision (task 7.9, 2026-12-03):** the automated download identifies itself with the project's bot User-Agent `EcoPlatformBot/1.0 (student project)` - it is never disguised as a human browser, and there is no proxy rotation, User-Agent rotation or CAPTCHA bypass. A 403/429 raises `SourceBlockedError`, which Airflow converts to a permanent task failure (no retries against the wall). **The supported path is the manual fallback:** download the file by hand from the CBE time-series page and set `OFFICIAL_FILE_PATH` (the connector then saves and registers that copy in `raw.files`). Written permission from CBE is **PENDING** - R1 approval to keep the automated attempt at all is **PENDING**; an open robots.txt grants no permission.
+- **Operational decision (Task 7.9): manual-only by default.** The Airflow container reads the operator-provided workbook at `OFFICIAL_FILE_PATH` and registers the copy in `raw.files`; no CBE HTTP request is made in the default configuration. If the file is missing, `ManualFileUnavailableError` fails this source run immediately without retries. Automated download can only be explicitly enabled with `OFFICIAL_FILE_AUTO_DOWNLOAD=true` after automated access is approved. When enabled, it uses the honest bot User-Agent and never uses proxies, User-Agent rotation or CAPTCHA bypass. Written permission has not been obtained.
 - Headline inflation (the annual %) is not in this file. It is the YOY we compute from the index.
 
 Other candidates we did not choose: CAPMAS monthly bulletin (PDF, harder to parse), CBE core inflation (published as PDF press releases).
@@ -87,9 +87,9 @@ Other candidates we did not choose: CAPMAS monthly bulletin (PDF, harder to pars
 - Because robots.txt is fully open, the politeness rules come from us:
   - Identify the bot: `User-Agent: EcoPlatformBot/1.0 (student project)` (code: `src/connectors/static_site.py`). The CBE browser User-Agent disguise was removed on 2026-12-03.
   - At least 2 seconds between requests (`DELAY_SECONDS = 2`).
-  - Production reads only the 15 basket product pages, once per day (about 15 requests). Schedule: daily 06:00 Africa/Cairo (`0 6 * * *`), `catchup=False`, **`max_active_runs=1`** so runs never overlap, and the scraping task has an **`execution_timeout` of 15 minutes**.
+  - Production reads only the 15 basket product pages per attempt. Schedule: daily 06:00 Africa/Cairo (`0 6 * * *`), `catchup=False`, **`max_active_runs=1`** so runs never overlap; extraction has an **`execution_timeout` of 15 minutes and one bounded retry for transient failures.
   - No search, login, cart, checkout or pagination requests in production. Public prices only, no personal data.
-  - **Immediate stop, no retries:** HTTP 403, HTTP 429 or a CAPTCHA/anti-bot challenge raises `SourceBlockedError` / `ChallengeDetectedError` (`src/connectors/base.py`), which the DAG factory (`src/common/pipeline.py`) converts to `AirflowFailException` - the task fails for good and Airflow never schedules a retry of a blocked request. Ordinary transient network errors keep the normal policy (`retries=3`, `retry_delay=5min`, failures of one page recorded in `self.failed` and the run continues).
+  - **Immediate stop, no retries:** HTTP 403, HTTP 429 or a CAPTCHA/anti-bot challenge raises `SourceBlockedError` / `ChallengeDetectedError` and Airflow converts it to `AirflowFailException`. Ordinary transient errors allow one retry. The extraction is all-or-nothing: all 15 basket products must validate, otherwise `IncompleteExtractionError` prevents transform/load and preserves the last successful DWH snapshot. Each source runs in its own DAG, so one source's failure does not stop the others.
   - Never evade a block: no proxy rotation, no User-Agent rotation, no CAPTCHA solving.
 - Only code and small excerpts are published (see `tests/samples/`). Full pages are not republished. R3's review (2026-12-03, Issue #64) confirmed no full Metro pages or database dumps are tracked on `main`; the two Metro HTML files are trimmed excerpts (3,392 and 4,429 bytes). **Note:** `tests/samples/metro_category_excerpt.html` is a reference artifact of the original category-page verification - it is NOT consumed by any test (verified by repository-wide search); removal is deferred to a team decision.
 - Runtime-tested behavior vs code-level behavior: the challenge/stop paths above are unit-tested with mock HTML (45 real collected pages checked for false positives); the Airflow conversion was executed in an isolated Airflow 2.11 container with networking disabled. A real blocked-CAPTCHA event in production has not happened yet.
@@ -99,8 +99,8 @@ Other candidates we did not choose: CAPMAS monthly bulletin (PDF, harder to pars
 
 Recorded explicitly, since the terms and robots.txt are silent rather than permissive:
 
-1. **Metro Markets:** whether to request written permission via contact@metro-markets.com, or to rely on the documented politeness controls above. **Team decision PENDING.**
-2. **CBE:** whether written permission is requested, or the automated attempt (honest bot User-Agent, currently answered with 403) is kept or removed entirely, leaving only the manual `OFFICIAL_FILE_PATH` fallback. **R1 approval / team decision PENDING.**
+1. **Metro Markets:** team-lead decision is to retain the bounded 15-product scraper with the safeguards above, one retry for transient failures, and no retry/bypass after blocks. Written permission has not been obtained and must remain documented; request it before expanding scope.
+2. **CBE:** team-lead decision is manual-only by default through `OFFICIAL_FILE_PATH`. Automated access remains disabled unless `OFFICIAL_FILE_AUTO_DOWNLOAD=true` is deliberately configured after an approved access decision. Written permission has not been obtained.
 
 ## Page Structure Used by the Parser
 

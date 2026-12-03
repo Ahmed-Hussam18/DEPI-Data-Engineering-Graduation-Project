@@ -2,7 +2,7 @@
 from datetime import timedelta
 
 from src.common.pipeline import make_source_dag
-from src.connectors.static_site import StaticSiteConnector
+from src.connectors.static_site import BASKET, StaticSiteConnector
 from src.transform.static_site_staging import load_static_site_staging
 
 dag = make_source_dag(
@@ -16,4 +16,6 @@ dag = make_source_dag(
     # Task 7.9: a real run takes about one minute (15 pages, 2s between
     # requests); 15 minutes is a generous hard stop for a stuck crawl.
     extract_timeout=timedelta(minutes=15),
+    expected_records=len(BASKET),
+    retries=1,
 )

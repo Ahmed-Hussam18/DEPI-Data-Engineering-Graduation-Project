@@ -79,6 +79,14 @@ class SourceBlockedError(RuntimeError):
     """
 
 
+
+class IncompleteExtractionError(RuntimeError):
+    """A source returned a partial/invalid snapshot; retry before loading it."""
+
+class ManualFileUnavailableError(RuntimeError):
+    """A manual-only source has no configured local file; do not retry."""
+
+
 def is_number(x):
     """True for real finite numbers (bool and NaN/inf are not numbers here)."""
     if isinstance(x, bool) or not isinstance(x, (int, float)):

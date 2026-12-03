@@ -198,6 +198,8 @@ class StaticSiteConnector(BaseConnector):
                     f"challenge at {url} (HTTP {resp.status_code}). Stopping "
                     f"the collection run; the challenge is not solved or "
                     f"bypassed - resolve it manually or wait.")
+            if resp.status_code != 200:
+                raise RuntimeError(f"static_site: unexpected HTTP {resp.status_code} for {url}")
             pages.append({"product_id": entry["product_id"], "url": url,
                           "http_status": resp.status_code, "html": resp.text,
                           "fetched_at": datetime.now(_CAIRO).isoformat()})

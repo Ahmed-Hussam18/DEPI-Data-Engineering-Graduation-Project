@@ -21,6 +21,8 @@ import pytest
 from src.connectors.base import (
     BaseConnector,
     ChallengeDetectedError,
+    IncompleteExtractionError,
+    ManualFileUnavailableError,
 )
 
 # ---------------------------------------------------------------- fakes
@@ -121,7 +123,7 @@ def test_normal_product_page_raises_nothing():
 # ------------------------------------------------- DAG factory level (R4)
 
 
-def build_dag(connector_cls, dag_id="test_captcha_dag"):
+def build_dag(connector_cls, dag_id="test_captcha_dag", expected_records=None, retries=3):
     pytest.importorskip("airflow", reason="DAG factory tests need Airflow")
     from src.common.pipeline import make_source_dag
 
@@ -132,6 +134,7 @@ def build_dag(connector_cls, dag_id="test_captcha_dag"):
         dag_id=dag_id, source="static_site", connector_cls=connector_cls,
         staging_fn=staging_fn, staging_table="staging.prices_clean",
         fact_table="dwh.fact_price", load_sql="load_prices.sql",
+        expected_records=expected_records, retries=retries,
     )
 
 
@@ -202,6 +205,54 @@ def test_plain_error_is_not_converted_keeps_retry_policy():
         task.python_callable(_FakeTI())
     assert not isinstance(excinfo.value, AirflowFailException)
     assert "transient boom" in str(excinfo.value)
+
+
+class _FakePartialConnector:
+    failed = [{"product_id": "6896", "url": "https://example.test/6896",
+               "error": "timeout"}]
+
+    def run(self, store=True):
+        return ([{"product_id": "6565"}], [])
+
+
+def test_incomplete_source_snapshot_is_retryable_and_blocks_downstream(monkeypatch):
+    pytest.importorskip("airflow", reason="DAG factory tests need Airflow")
+    from src.common import ops_log
+
+    monkeypatch.setattr(ops_log, "log_rejected_rows", lambda *args, **kwargs: None)
+    dag = build_dag(lambda: _FakePartialConnector(), expected_records=15, retries=1)
+    task = dag.task_dict["extract_and_validate"]
+
+    with pytest.raises(IncompleteExtractionError) as excinfo:
+        task.python_callable(_FakeTI())
+
+    assert "expected 15 valid records, got 1" in str(excinfo.value)
+    assert "failed_product_ids=['6896']" in str(excinfo.value)
+    assert task.retries == 1
+
+
+def test_missing_manual_source_file_fails_without_retry():
+    pytest.importorskip("airflow", reason="DAG factory tests need Airflow")
+    from airflow.exceptions import AirflowFailException
+
+    dag = build_dag(lambda: _FakeStoreConnector(
+        ManualFileUnavailableError("OFFICIAL_FILE_PATH is missing")))
+    task = dag.task_dict["extract_and_validate"]
+
+    with pytest.raises(AirflowFailException) as excinfo:
+        task.python_callable(_FakeTI())
+
+    assert "OFFICIAL_FILE_PATH is missing" in str(excinfo.value)
+
+
+def test_metro_production_dag_uses_one_retry_and_extract_timeout():
+    pytest.importorskip("airflow", reason="DAG factory tests need Airflow")
+    from dags.metro_daily import dag as metro_dag
+    from src.connectors.static_site import BASKET
+
+    assert metro_dag.default_args["retries"] == 1
+    assert len(BASKET) == 15
+    assert metro_dag.task_dict["extract_and_validate"].execution_timeout == timedelta(minutes=15)
 
 
 def test_retry_policy_unchanged_except_official_file():

@@ -21,7 +21,11 @@ from airflow.exceptions import AirflowFailException
 from airflow.operators.python import PythonOperator
 
 from src.common import ops_log
-from src.connectors.base import ChallengeDetectedError, SourceBlockedError
+from src.connectors.base import (
+    ChallengeDetectedError,
+    ManualFileUnavailableError,
+    SourceBlockedError,
+)
 from src.quality.checks import run_post_load_checks, run_pre_load_checks
 
 log = logging.getLogger(__name__)
@@ -63,12 +67,14 @@ def _on_failure(context):
 
 def make_source_dag(dag_id, source, connector_cls, staging_fn, staging_table,
                     fact_table, load_sql, schedule="0 6 * * *", retries=3,
-                    max_active_runs=1, extract_timeout=None):
+                    max_active_runs=1, extract_timeout=None, expected_records=None):
     """Build the DAG for one source (daily at 06:00 Cairo by default).
 
     max_active_runs=1 (task 7.9): one collection run at a time per source, so
     scheduled and manual triggers never overlap. extract_timeout optionally
     caps the extract_and_validate task (used by the Metro scraper).
+    expected_records optionally makes extraction all-or-nothing; partial data
+    fails before transform/load and preserves the last successful DWH snapshot.
     """
 
     def start_run():
@@ -77,14 +83,21 @@ def make_source_dag(dag_id, source, connector_cls, staging_fn, staging_table,
         return run_id
 
     def extract_and_validate(ti):
+        connector = connector_cls()
         try:
-            valid, rejected = connector_cls().run(store=True)   # fetch + raw + parse + validate
-        except (ChallengeDetectedError, SourceBlockedError) as exc:
-            # A CAPTCHA/challenge or an HTTP 403/429 block is a deliberate
-            # stop, not a transient error: fail the task for good instead of
-            # burning retries (and fresh HTTP requests) against a wall.
-            log.error("Source blocked or challenged for source=%s: %s", source, exc)
+            valid, rejected = connector.run(store=True)
+        except (ChallengeDetectedError, SourceBlockedError, ManualFileUnavailableError) as exc:
+            log.error("Source unavailable for source=%s: %s", source, exc)
             raise AirflowFailException(str(exc)) from exc
+        if expected_records is not None:
+            failed_pages = getattr(connector, "failed", []) or []
+            if len(valid) != expected_records or rejected or failed_pages:
+                failed_ids = [str(item.get("product_id", "unknown")) for item in failed_pages[:15]]
+                raise IncompleteExtractionError(
+                    f"{source}: incomplete source snapshot; expected {expected_records} valid records, "
+                    f"got {len(valid)}; rejected={len(rejected)}; failed_product_ids={failed_ids}. "
+                    "Transform/load were skipped to preserve the last successful DWH snapshot."
+                )
         ops_log.log_rejected_rows(source, "validate", rejected, _run_id(ti))
         log.info("Extracted source=%s valid=%d rejected=%d", source, len(valid), len(rejected))
         return {"valid": len(valid), "rejected": len(rejected)}

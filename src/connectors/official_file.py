@@ -26,6 +26,7 @@ import requests
 
 from .base import (
     BaseConnector,
+    ManualFileUnavailableError,
     SourceBlockedError,
     is_number,
     reject,
@@ -139,11 +140,9 @@ def _looks_like_excel(content):
 
 class OfficialFileConnector(BaseConnector):
     name = "official_file"
-    # Compliance (task 7.9): the automated download identifies itself with the
-    # project's bot User-Agent - it is NOT disguised as a human browser. CBE's
-    # firewall currently answers this with 403, so the supported path is the
-    # manual fallback (OFFICIAL_FILE_PATH). Written permission from CBE is
-    # PENDING; no proxy/UA rotation or CAPTCHA bypass exists or will be added.
+    # Operational default: manual file only. Automated HTTP access requires
+    # OFFICIAL_FILE_AUTO_DOWNLOAD=true after an approved access decision.
+    # Never disguise this client as a browser or bypass a block/challenge.
     HEADERS: ClassVar[dict[str, str]] = {
         "User-Agent": "EcoPlatformBot/1.0 (student project)"
     }
@@ -159,10 +158,15 @@ class OfficialFileConnector(BaseConnector):
     SHEET = 0  # Excel sheet index or name
     # --------------------------------------------------------------------
 
-    def __init__(self, url=None, save_dir=None, session=None):
+    def __init__(self, url=None, save_dir=None, session=None, auto_download=None):
         self.url = url or self.URL
         self.save_dir = save_dir or os.getenv("RAW_FILES_DIR", "data/raw_files")
         self.session = session or requests
+        if auto_download is None:
+            configured = os.getenv("OFFICIAL_FILE_AUTO_DOWNLOAD", "false")
+            self.auto_download = configured.strip().lower() in {"1", "true", "yes", "on"}
+        else:
+            self.auto_download = bool(auto_download)
         self.last_file = None
 
     def _download(self):
@@ -182,38 +186,49 @@ class OfficialFileConnector(BaseConnector):
         return resp.content
 
     def fetch(self):
-        if not self.url and not self.LOCAL_PATH:
-            raise RuntimeError("Set OFFICIAL_FILE_URL or OFFICIAL_FILE_PATH")
-        try:
-            content = self._download()
-            file_name = os.path.basename(self.url.split("?")[0]) or "official_file.bin"
-        except SourceBlockedError:
-            # Blocked (403/429 or a block page): the manual fallback IS the
-            # answer when the copy exists; otherwise the block must fail the
-            # task for good (no retries against a wall).
-            if self.LOCAL_PATH and os.path.exists(self.LOCAL_PATH):
+        if self.auto_download:
+            try:
+                content = self._download()
+                file_name = os.path.basename(self.url.split("?")[0]) or "official_file.bin"
+            except SourceBlockedError:
+                if self.LOCAL_PATH and os.path.isfile(self.LOCAL_PATH):
+                    with open(self.LOCAL_PATH, "rb") as f:
+                        content = f.read()
+                    file_name = os.path.basename(self.LOCAL_PATH)
+                    self.last_endpoint = "local:" + self.LOCAL_PATH
+                    self.last_status = None
+                else:
+                    raise
+            except Exception as exc:
+                if not self.LOCAL_PATH or not os.path.isfile(self.LOCAL_PATH):
+                    raise RuntimeError(
+                        f"Official file download failed ({exc}). Download it by hand from "
+                        "the CBE time-series page and set OFFICIAL_FILE_PATH."
+                    ) from exc
                 with open(self.LOCAL_PATH, "rb") as f:
                     content = f.read()
                 file_name = os.path.basename(self.LOCAL_PATH)
                 self.last_endpoint = "local:" + self.LOCAL_PATH
                 self.last_status = None
-            else:
-                raise
-        except Exception as exc:  # transient: timeout, connection error ...
-            if not self.LOCAL_PATH or not os.path.exists(self.LOCAL_PATH):
-                raise RuntimeError(
-                    f"Official file download failed ({exc}). Download it by hand from "
-                    "the CBE time-series page and set OFFICIAL_FILE_PATH."
-                ) from exc
+        else:
+            if not self.LOCAL_PATH or not os.path.isfile(self.LOCAL_PATH):
+                raise ManualFileUnavailableError(
+                    "CBE automated download is disabled. Download the official workbook "
+                    "manually and set OFFICIAL_FILE_PATH; set OFFICIAL_FILE_AUTO_DOWNLOAD=true "
+                    "only after automated access has been explicitly approved."
+                )
             with open(self.LOCAL_PATH, "rb") as f:
                 content = f.read()
             file_name = os.path.basename(self.LOCAL_PATH)
             self.last_endpoint = "local:" + self.LOCAL_PATH
             self.last_status = None
+
+        if not content:
+            raise ValueError("Official file is empty; refusing to store an empty source snapshot.")
         os.makedirs(self.save_dir, exist_ok=True)
         path = os.path.join(self.save_dir, file_name)
         with open(path, "wb") as f:
-            f.write(content)  # saved exactly as obtained
+            f.write(content)
         self.last_file = {
             "file_name": file_name,
             "file_path": path,

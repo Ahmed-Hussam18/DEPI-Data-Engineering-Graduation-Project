@@ -20,6 +20,7 @@ x-airflow-common: &airflow-common
     # The host file lives in ./data/raw_files (git-ignored except .gitkeep),
     # so the manual copy survives container recreation.
     OFFICIAL_FILE_PATH: /opt/airflow/data/raw_files/cpi--monthly_.xls
+    OFFICIAL_FILE_AUTO_DOWNLOAD: ${OFFICIAL_FILE_AUTO_DOWNLOAD:-false}
     RAW_FILES_DIR: /opt/airflow/data/raw_files
     PYTHONPATH: /opt/airflow # lets DAGs do: from src.connectors import ...
     TZ: Africa/Cairo
