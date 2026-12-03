@@ -250,51 +250,41 @@ def test_metro_production_dag_uses_one_retry_and_extract_timeout():
 
 
 def test_retry_policy_unchanged_except_official_file():
-    """Ordinary sources keep retries=3; official_file_monthly is conservative
-    at 2 (monthly cadence; blocked responses already fail fast). The CAPTCHA
-    change touches no other default."""
+    """Assert the retry policy on the actual production source DAGs."""
     pytest.importorskip("airflow", reason="DAG factory tests need Airflow")
-    from src.connectors.fx_gold import FxGoldConnector
-    from src.connectors.official_file import OfficialFileConnector
-    from src.connectors.static_site import StaticSiteConnector
-    from src.connectors.world_bank import WorldBankConnector
+
+    from dags.fx_gold_daily import dag as fx_gold_dag
+    from dags.metro_daily import dag as metro_dag
+    from dags.official_file_monthly import dag as official_file_dag
+    from dags.world_bank_weekly import dag as world_bank_dag
 
     cases = [
-        ("fx_gold", FxGoldConnector, 3),
-        ("world_bank", WorldBankConnector, 3),
-        ("static_site", StaticSiteConnector, 3),
-        ("official_file", OfficialFileConnector, 2),
+        (fx_gold_dag, 3),
+        (world_bank_dag, 3),
+        (metro_dag, 1),
+        (official_file_dag, 2),
     ]
-    for source, connector_cls, expected in cases:
-        dag = build_dag(connector_cls, dag_id=f"test_retry_{source}")
-        assert dag.default_args["retries"] == expected, source
-        assert dag.default_args["retry_delay"] == timedelta(minutes=5), source
-        assert dag.default_args["on_failure_callback"] is not None, source
-
+    for dag, expected_retries in cases:
+        assert dag.default_args["retries"] == expected_retries, dag.dag_id
+        assert dag.default_args["retry_delay"] == timedelta(minutes=5), dag.dag_id
+        assert dag.default_args["on_failure_callback"] is not None, dag.dag_id
 
 def test_dag_concurrency_and_extract_timeout():
-    """Task 7.9: every source DAG runs one run at a time
-    (max_active_runs=1); the Metro scraping task has a 15-minute hard stop."""
+    """Every production source DAG is serialized; Metro extraction is bounded."""
     pytest.importorskip("airflow", reason="DAG factory tests need Airflow")
-    from datetime import timedelta as _td
 
-    from src.connectors.fx_gold import FxGoldConnector
-    from src.connectors.official_file import OfficialFileConnector
-    from src.connectors.static_site import StaticSiteConnector
-    from src.connectors.world_bank import WorldBankConnector
+    from dags.fx_gold_daily import dag as fx_gold_dag
+    from dags.metro_daily import dag as metro_dag
+    from dags.official_file_monthly import dag as official_file_dag
+    from dags.world_bank_weekly import dag as world_bank_dag
 
-    for source, connector_cls in (("fx_gold", FxGoldConnector),
-                                  ("world_bank", WorldBankConnector),
-                                  ("official_file", OfficialFileConnector),
-                                  ("static_site", StaticSiteConnector)):
-        dag = build_dag(connector_cls, dag_id=f"test_conc_{source}")
-        assert dag.max_active_runs == 1, source
+    source_dags = (fx_gold_dag, world_bank_dag, official_file_dag, metro_dag)
+    for dag in source_dags:
+        assert dag.max_active_runs == 1, dag.dag_id
 
-    metro = build_dag(StaticSiteConnector, dag_id="test_conc_metro_timeout")
-    assert metro.max_active_runs == 1
-    extract = metro.task_dict["extract_and_validate"]
-    assert extract.execution_timeout == _td(minutes=15)
-    for task_id, task in metro.task_dict.items():
+    extract = metro_dag.task_dict["extract_and_validate"]
+    assert extract.execution_timeout == timedelta(minutes=15)
+    for task_id, task in metro_dag.task_dict.items():
         if task_id != "extract_and_validate":
             assert task.execution_timeout is None, task_id
 
@@ -332,7 +322,7 @@ def test_production_source_dags_import_cleanly_and_are_independent():
     assert not missing, f"Missing production source DAGs: {sorted(missing)}"
 
     for dag_id in sorted(source_dag_ids):
-        dag = dag_bag.get_dag(dag_id)
+        dag = dag_bag.dags[dag_id]
         assert dag is not None
         assert dag.max_active_runs == 1, dag_id
         assert all(task.dag.dag_id == dag_id for task in dag.tasks), dag_id
