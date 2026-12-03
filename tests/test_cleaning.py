@@ -13,7 +13,6 @@ from src.common.cleaning import (
     unit_price,
 )
 
-
 # ---------------------------------------------------- 3.3 digits and prices
 
 @pytest.mark.parametrize("text, expected", [
