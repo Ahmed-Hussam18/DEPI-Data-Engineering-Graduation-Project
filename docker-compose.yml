@@ -16,12 +16,18 @@ x-airflow-common: &airflow-common
     AIRFLOW__WEBSERVER__DEFAULT_UI_TIMEZONE: Africa/Cairo
     # Connection id "eco_db" for DAG tasks (etl_user is created by sql/00_databases_roles.sql)
     AIRFLOW_CONN_ECO_DB: postgresql://etl_user:${ETL_USER_PASSWORD}@postgres:5432/${POSTGRES_DB:-eco}
+    # Official CBE file fallback (task 7.8/4.11): manual download location.
+    # The host file lives in ./data/raw_files (git-ignored except .gitkeep),
+    # so the manual copy survives container recreation.
+    OFFICIAL_FILE_PATH: /opt/airflow/data/raw_files/cpi--monthly_.xls
+    RAW_FILES_DIR: /opt/airflow/data/raw_files
     PYTHONPATH: /opt/airflow # lets DAGs do: from src.connectors import ...
     TZ: Africa/Cairo
   volumes:
     - ./dags:/opt/airflow/dags
     - ./src:/opt/airflow/src
     - ./sql:/opt/airflow/sql:ro
+    - ./data/raw_files:/opt/airflow/data/raw_files
     - airflow-logs:/opt/airflow/logs
   depends_on:
     postgres:
