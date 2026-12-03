@@ -297,3 +297,43 @@ def test_dag_concurrency_and_extract_timeout():
     for task_id, task in metro.task_dict.items():
         if task_id != "extract_and_validate":
             assert task.execution_timeout is None, task_id
+
+def test_production_source_dags_import_cleanly_and_are_independent():
+    """All production source DAGs must parse cleanly and stay isolated.
+
+    A task failure belongs to its own DAG; it must not become a dependency of
+    another source's pipeline. This also catches DAG import errors in the
+    actual Airflow image rather than relying on compileall alone.
+    """
+    pytest.importorskip("airflow", reason="DAG import tests need Airflow")
+
+    from pathlib import Path
+
+    from airflow.models import DagBag
+
+    project_root = Path(__file__).resolve().parents[1]
+    dag_bag = DagBag(
+        dag_folder=str(project_root / "dags"),
+        include_examples=False,
+    )
+
+    assert dag_bag.import_errors == {}, (
+        "Airflow DAG import errors: "
+        + "; ".join(f"{path}: {error}" for path, error in dag_bag.import_errors.items())
+    )
+
+    source_dag_ids = {
+        "fx_gold_daily",
+        "world_bank_weekly",
+        "official_file_monthly",
+        "metro_daily",
+    }
+    missing = source_dag_ids.difference(dag_bag.dags)
+    assert not missing, f"Missing production source DAGs: {sorted(missing)}"
+
+    for dag_id in sorted(source_dag_ids):
+        dag = dag_bag.get_dag(dag_id)
+        assert dag is not None
+        assert dag.max_active_runs == 1, dag_id
+        assert all(task.dag.dag_id == dag_id for task in dag.tasks), dag_id
+
