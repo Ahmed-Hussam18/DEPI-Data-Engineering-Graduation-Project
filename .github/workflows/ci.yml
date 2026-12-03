@@ -23,7 +23,7 @@ jobs:
           python -m pip install -r requirements-dev.txt -r api/requirements.txt
 
       - name: Run Ruff
-        run: ruff check api
+        run: ruff check api src/common/raw_store.py src/connectors/official_file.py tests/test_captcha_retry.py tests/test_cleaning.py tests/test_official_cbe_cpi.py
 
       - name: Compile project source and DAGs
         run: python -m compileall -q src dags tests
