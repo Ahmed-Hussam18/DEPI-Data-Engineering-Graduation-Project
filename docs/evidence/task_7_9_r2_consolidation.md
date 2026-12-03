@@ -37,10 +37,10 @@ An open `robots.txt` is not treated as permission. The source terms are silent o
 
 ## 4. Verification on the current PR head
 
-Latest verified PR head at the time of this report: `9cf735041a5fdc9b878bb1f9acddda93c5093a1f`.
+Latest verified PR head at the time of this report: `18cefc2fcd0c1a6fbf0781ecea27edfb6c3039b6`.
 
-- GitHub Actions PR run **#247**: success.
-- GitHub Actions push run **#246**: success.
+- GitHub Actions PR run **#252**: success.
+- GitHub Actions push run **#251**: success.
 - Standard suite: **222 passed, 9 skipped**. The skipped tests are Airflow-dependent tests that are executed in the dedicated Airflow job.
 - Dedicated Airflow 2.11 suite: **12 passed, 2 warnings** (Airflow deprecation warnings; no test failures).
 - Ruff: passed.
