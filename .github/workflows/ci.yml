@@ -30,3 +30,21 @@ jobs:
 
       - name: Run tests
         run: pytest
+
+  airflow-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build project Airflow image
+        run: docker build -f docker/airflow/Dockerfile -t depi-airflow-tests ./docker/airflow
+
+      - name: Run Airflow DAG regression tests
+        run: |
+          docker run --rm --user root \
+            -v "${{ github.workspace }}:/opt/airflow" \
+            -w /opt/airflow \
+            --entrypoint bash depi-airflow-tests \
+            -lc "python -m pip install --no-cache-dir pytest && PYTHONPATH=/opt/airflow python -m pytest -q tests/test_captcha_retry.py"
