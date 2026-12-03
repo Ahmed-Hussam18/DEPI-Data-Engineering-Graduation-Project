@@ -20,6 +20,7 @@ x-airflow-common: &airflow-common
     # The host file lives in ./data/raw_files (git-ignored except .gitkeep),
     # so the manual copy survives container recreation.
     OFFICIAL_FILE_PATH: /opt/airflow/data/raw_files/cpi--monthly_.xls
+    OFFICIAL_FILE_AUTO_DOWNLOAD: ${OFFICIAL_FILE_AUTO_DOWNLOAD:-false}
     RAW_FILES_DIR: /opt/airflow/data/raw_files
     PYTHONPATH: /opt/airflow # lets DAGs do: from src.connectors import ...
     TZ: Africa/Cairo
@@ -47,7 +48,10 @@ services:
       READER_PASSWORD: ${READER_PASSWORD}
       TZ: Africa/Cairo
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      # Local development only: published ports are bound to 127.0.0.1 so
+      # nothing is reachable from other machines. Internal service-to-service
+      # communication uses the compose network and is unaffected.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
@@ -82,7 +86,7 @@ services:
     container_name: eco_airflow_web
     command: webserver
     ports:
-      - "${AIRFLOW_PORT:-8080}:8080"
+      - "127.0.0.1:${AIRFLOW_PORT:-8080}:8080"
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
       interval: 15s
@@ -111,7 +115,7 @@ services:
     container_name: eco_api
     restart: unless-stopped
     ports:
-      - "${API_PORT:-8000}:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     environment:
       DB_HOST: postgres
       DB_PORT: 5432
@@ -136,7 +140,7 @@ services:
     container_name: eco_grafana
     restart: unless-stopped
     ports:
-      - "${GRAFANA_PORT:-3000}:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}

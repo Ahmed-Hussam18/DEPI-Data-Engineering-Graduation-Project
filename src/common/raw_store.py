@@ -68,6 +68,35 @@ def store_html_page(source, url, http_status, html, collected_at=None):
     )
 
 
+
+def store_html_pages(source, pages):
+    """Store one validated HTML snapshot atomically.
+
+    All pages are inserted in one transaction. If any insert fails, PostgreSQL
+    rolls the entire batch back instead of leaving a partial source snapshot
+    that could later be mistaken for a complete collection.
+    """
+    rows = [
+        (source, page["url"], page["http_status"], page["html"], page.get("fetched_at"))
+        for page in pages
+    ]
+    if not rows:
+        return 0
+
+    conn = _connect()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO raw.html_pages "
+                "(source, url, http_status, html, collected_at) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                rows,
+            )
+        return len(rows)
+    finally:
+        conn.close()
+
+
 def store_file(source, file_name, file_path, sha256=None, size_bytes=None):
     """Register an official file that lives on the volume in raw.files."""
     return _insert(

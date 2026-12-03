@@ -24,7 +24,13 @@ from typing import ClassVar
 
 import requests
 
-from .base import BaseConnector, is_number, reject
+from .base import (
+    BaseConnector,
+    ManualFileUnavailableError,
+    SourceBlockedError,
+    is_number,
+    reject,
+)
 
 REQUIRED = ("source", "indicator_code", "country", "period", "value")
 
@@ -134,14 +140,11 @@ def _looks_like_excel(content):
 
 class OfficialFileConnector(BaseConnector):
     name = "official_file"
+    # Operational default: manual file only. Automated HTTP access requires
+    # OFFICIAL_FILE_AUTO_DOWNLOAD=true after an approved access decision.
+    # Never disguise this client as a browser or bypass a block/challenge.
     HEADERS: ClassVar[dict[str, str]] = {
         "User-Agent": "EcoPlatformBot/1.0 (student project)"
-    }
-    # The CBE firewall rejects bot-like clients; a plain browser User-Agent is accepted.
-    BROWSER_HEADERS: ClassVar[dict[str, str]] = {
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/120 Safari/537.36",
-        "Accept": "*/*",
     }
 
     # ---- fill these in after task 1.16 ---------------------------------
@@ -155,44 +158,96 @@ class OfficialFileConnector(BaseConnector):
     SHEET = 0  # Excel sheet index or name
     # --------------------------------------------------------------------
 
-    def __init__(self, url=None, save_dir=None, session=None):
+    def __init__(self, url=None, save_dir=None, session=None, auto_download=None):
         self.url = url or self.URL
         self.save_dir = save_dir or os.getenv("RAW_FILES_DIR", "data/raw_files")
         self.session = session or requests
+        if auto_download is None:
+            configured = os.getenv("OFFICIAL_FILE_AUTO_DOWNLOAD", "false")
+            self.auto_download = configured.strip().lower() in {"1", "true", "yes", "on"}
+        else:
+            self.auto_download = bool(auto_download)
         self.last_file = None
 
     def _download(self):
-        resp = self.session.get(self.url, headers=self.BROWSER_HEADERS, timeout=60)
+        resp = self.session.get(self.url, headers=self.HEADERS, timeout=60)
         self.last_endpoint = self.url
         self.last_status = resp.status_code
+        if resp.status_code in (403, 429):
+            raise SourceBlockedError(
+                f"official_file: blocked by CBE (HTTP {resp.status_code}); "
+                "use the manual file fallback (OFFICIAL_FILE_PATH)")
         resp.raise_for_status()
         if not _looks_like_excel(resp.content) and not self.url.lower().endswith(
             ".csv"
         ):
-            raise RuntimeError("download is not an Excel file (blocked page?)")
+            raise SourceBlockedError(
+                "official_file: download is not an Excel file (blocked page?)")
         return resp.content
 
     def fetch(self):
-        if not self.url and not self.LOCAL_PATH:
-            raise RuntimeError("Set OFFICIAL_FILE_URL or OFFICIAL_FILE_PATH")
-        try:
-            content = self._download()
-            file_name = os.path.basename(self.url.split("?")[0]) or "official_file.bin"
-        except Exception as exc:  # firewall 403, timeout, HTML page instead of file
-            if not self.LOCAL_PATH or not os.path.exists(self.LOCAL_PATH):
-                raise RuntimeError(
-                    f"Official file download failed ({exc}). Download it by hand from "
-                    "the CBE time-series page and set OFFICIAL_FILE_PATH."
-                ) from exc
-            with open(self.LOCAL_PATH, "rb") as f:
+        local_source_path = None
+        if self.auto_download:
+            try:
+                content = self._download()
+                file_name = os.path.basename(self.url.split("?")[0]) or "official_file.bin"
+            except SourceBlockedError:
+                if self.LOCAL_PATH and os.path.isfile(self.LOCAL_PATH):
+                    local_source_path = self.LOCAL_PATH
+                    with open(local_source_path, "rb") as f:
+                        content = f.read()
+                    file_name = os.path.basename(local_source_path)
+                    self.last_endpoint = "local:" + local_source_path
+                    self.last_status = None
+                else:
+                    raise
+            except Exception as exc:
+                if not self.LOCAL_PATH or not os.path.isfile(self.LOCAL_PATH):
+                    raise RuntimeError(
+                        f"Official file download failed ({exc}). Download it by hand from "
+                        "the CBE time-series page and set OFFICIAL_FILE_PATH."
+                    ) from exc
+                local_source_path = self.LOCAL_PATH
+                with open(local_source_path, "rb") as f:
+                    content = f.read()
+                file_name = os.path.basename(local_source_path)
+                self.last_endpoint = "local:" + local_source_path
+                self.last_status = None
+        else:
+            if not self.LOCAL_PATH or not os.path.isfile(self.LOCAL_PATH):
+                raise ManualFileUnavailableError(
+                    "CBE automated download is disabled. Download the official workbook "
+                    "manually and set OFFICIAL_FILE_PATH; set OFFICIAL_FILE_AUTO_DOWNLOAD=true "
+                    "only after automated access has been explicitly approved."
+                )
+            local_source_path = self.LOCAL_PATH
+            with open(local_source_path, "rb") as f:
                 content = f.read()
-            file_name = os.path.basename(self.LOCAL_PATH)
-            self.last_endpoint = "local:" + self.LOCAL_PATH
+            file_name = os.path.basename(local_source_path)
+            self.last_endpoint = "local:" + local_source_path
             self.last_status = None
+
+        if not content:
+            raise ValueError("Official file is empty; refusing to store an empty source snapshot.")
         os.makedirs(self.save_dir, exist_ok=True)
         path = os.path.join(self.save_dir, file_name)
-        with open(path, "wb") as f:
-            f.write(content)  # saved exactly as obtained
+
+        # In Docker Compose, OFFICIAL_FILE_PATH and RAW_FILES_DIR can refer to
+        # the same mounted file. Reuse that file in place instead of reopening it
+        # for writing (which fails for read-only mounts/files and is unnecessary).
+        same_source_file = False
+        if local_source_path:
+            try:
+                same_source_file = os.path.samefile(local_source_path, path)
+            except OSError:
+                same_source_file = (
+                    os.path.normcase(os.path.abspath(local_source_path))
+                    == os.path.normcase(os.path.abspath(path))
+                )
+        if not same_source_file:
+            with open(path, "wb") as f:
+                f.write(content)
+
         self.last_file = {
             "file_name": file_name,
             "file_path": path,

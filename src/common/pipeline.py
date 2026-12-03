@@ -21,7 +21,12 @@ from airflow.exceptions import AirflowFailException
 from airflow.operators.python import PythonOperator
 
 from src.common import ops_log
-from src.connectors.base import ChallengeDetectedError
+from src.connectors.base import (
+    ChallengeDetectedError,
+    IncompleteExtractionError,
+    ManualFileUnavailableError,
+    SourceBlockedError,
+)
 from src.quality.checks import run_post_load_checks, run_pre_load_checks
 
 log = logging.getLogger(__name__)
@@ -62,8 +67,16 @@ def _on_failure(context):
 
 
 def make_source_dag(dag_id, source, connector_cls, staging_fn, staging_table,
-                    fact_table, load_sql, schedule="0 6 * * *", retries=3):
-    """Build the DAG for one source (daily at 06:00 Cairo by default)."""
+                    fact_table, load_sql, schedule="0 6 * * *", retries=3,
+                    max_active_runs=1, extract_timeout=None, expected_records=None):
+    """Build the DAG for one source (daily at 06:00 Cairo by default).
+
+    max_active_runs=1 (task 7.9): one collection run at a time per source, so
+    scheduled and manual triggers never overlap. extract_timeout optionally
+    caps the extract_and_validate task (used by the Metro scraper).
+    expected_records optionally makes extraction all-or-nothing; partial data
+    fails before transform/load and preserves the last successful DWH snapshot.
+    """
 
     def start_run():
         run_id = ops_log.start_run(dag_id, source)
@@ -71,15 +84,22 @@ def make_source_dag(dag_id, source, connector_cls, staging_fn, staging_table,
         return run_id
 
     def extract_and_validate(ti):
+        connector = connector_cls()
         try:
-            valid, rejected = connector_cls().run(store=True)   # fetch + raw + parse + validate
-        except ChallengeDetectedError as exc:
-            # A CAPTCHA / anti-bot challenge is a deliberate stop, not a
-            # transient error: fail the task for good instead of burning
-            # retries (and fresh HTTP requests) against a wall.
-            log.error("CAPTCHA / challenge detected for source=%s: %s", source, exc)
+            valid, rejected = connector.run(store=True)
+        except (ChallengeDetectedError, SourceBlockedError, ManualFileUnavailableError) as exc:
+            log.error("Source unavailable for source=%s: %s", source, exc)
             raise AirflowFailException(str(exc)) from exc
         ops_log.log_rejected_rows(source, "validate", rejected, _run_id(ti))
+        if expected_records is not None:
+            failed_pages = getattr(connector, "failed", []) or []
+            if len(valid) != expected_records or rejected or failed_pages:
+                failed_ids = [str(item.get("product_id", "unknown")) for item in failed_pages[:15]]
+                raise IncompleteExtractionError(
+                    f"{source}: incomplete source snapshot; expected {expected_records} valid records, "
+                    f"got {len(valid)}; rejected={len(rejected)}; failed_product_ids={failed_ids}. "
+                    "Transform/load were skipped to preserve the last successful DWH snapshot."
+                )
         log.info("Extracted source=%s valid=%d rejected=%d", source, len(valid), len(rejected))
         return {"valid": len(valid), "rejected": len(rejected)}
 
@@ -132,6 +152,7 @@ def make_source_dag(dag_id, source, connector_cls, staging_fn, staging_table,
         start_date=pendulum.datetime(2026, 10, 1, tz="Africa/Cairo"),
         schedule=schedule,
         catchup=False,
+        max_active_runs=max_active_runs,
         default_args={
             "retries": retries,
             "retry_delay": timedelta(minutes=5),
@@ -140,7 +161,14 @@ def make_source_dag(dag_id, source, connector_cls, staging_fn, staging_table,
         tags=[source, "r4"],
     ) as dag:
         tasks = [
-            PythonOperator(task_id=fn.__name__, python_callable=fn)
+            PythonOperator(
+                task_id=fn.__name__,
+                python_callable=fn,
+                # execution_timeout caps only the scraping task (task 7.9):
+                # a stuck crawl must not hold the worker forever.
+                execution_timeout=(extract_timeout
+                                   if fn is extract_and_validate else None),
+            )
             for fn in (start_run, extract_and_validate, transform, quality_gate,
                        load, post_load_checks, finish_run)
         ]

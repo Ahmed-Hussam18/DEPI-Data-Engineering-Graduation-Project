@@ -1,4 +1,5 @@
 """Offline tests for src/common/cleaning.py (tasks 3.3, 3.4, 3.5)."""
+
 from decimal import Decimal
 
 import pytest
@@ -11,7 +12,6 @@ from src.common.cleaning import (
     translate_digits,
     unit_price,
 )
-
 
 # ---------------------------------------------------- 3.3 digits and prices
 

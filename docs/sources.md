@@ -59,7 +59,7 @@ Known limits (be honest in the demo):
 - Months not published yet are empty cells. We skip them, we do not store NULL.
 - Gaps inside the source file: 2007-09 to 2008-06 and 2009-09 to 2010-06 (those two sheets only hold the first months in the "All Items" row layout we read).
 - The 2006/07 sheet labels August 2006 as "Aug.2007" (typo in the source). The parser takes the year from the fiscal year, not from each label.
-- The CBE firewall can answer 403 ("Request Rejected") to scripts. The connector sends a browser User-Agent and checks the download really is an Excel file. If it is still blocked, download the file by hand and set `OFFICIAL_FILE_PATH` (the connector then saves and registers that copy in `raw.files`).
+- **Operational decision (Task 7.9): manual-only by default.** The Airflow container reads the operator-provided workbook at `OFFICIAL_FILE_PATH` and registers the copy in `raw.files`; no CBE HTTP request is made in the default configuration. If the file is missing, `ManualFileUnavailableError` fails this source run immediately without retries. Automated download can only be explicitly enabled with `OFFICIAL_FILE_AUTO_DOWNLOAD=true` after automated access is approved. When enabled, it uses the honest bot User-Agent and never uses proxies, User-Agent rotation or CAPTCHA bypass. Written permission has not been obtained.
 - Headline inflation (the annual %) is not in this file. It is the YOY we compute from the index.
 
 Other candidates we did not choose: CAPMAS monthly bulletin (PDF, harder to parse), CBE core inflation (published as PDF press releases).
@@ -82,15 +82,25 @@ Other candidates we did not choose: CAPMAS monthly bulletin (PDF, harder to pars
 
 ## Responsible Scraping
 
-- robots.txt (checked 2026-10-22): `User-agent: *` with an empty `Disallow:`, so nothing is disallowed.
-- Terms and Conditions (https://www.metro-markets.com/terms-and-conditions, checked 2026-10-22): no clause about robots, crawling, scraping or automated access was found. The terms do not grant explicit permission either, and no written permission has been requested yet.
+- robots.txt (checked 2026-10-22 and **re-checked 2026-12-03**, HTTP 200): `User-agent: *` with an empty `Disallow:`, so nothing is disallowed. An open robots.txt grants no permission - politeness rules below are ours.
+- Terms and Conditions (https://www.metro-markets.com/terms-and-conditions, checked 2026-10-22 and re-checked 2026-12-03, HTTP 200): no clause about robots, crawling, scraping or automated access was found. R1's full review (2026-12-03, Issue #64) reached the same conclusion for both https://www.metro-markets.com and https://egypt.metro-markets.com, and notes a contact address (contact@metro-markets.com) exists for permission requests. The terms do not grant explicit permission, and no written permission has been requested yet (**PENDING** - the team decision is recorded in "Pending permission decisions" below).
 - Because robots.txt is fully open, the politeness rules come from us:
-  - Identify the bot: `User-Agent: EcoPlatformBot/1.0 (student project)`.
-  - At least 2 seconds between requests.
-  - Production reads only the 15 basket product pages, once per day (about 15 requests).
+  - Identify the bot: `User-Agent: EcoPlatformBot/1.0 (student project)` (code: `src/connectors/static_site.py`). The CBE browser User-Agent disguise was removed on 2026-12-03.
+  - At least 2 seconds between requests (`DELAY_SECONDS = 2`).
+  - Production reads only the 15 basket product pages per attempt. Schedule: daily 06:00 Africa/Cairo (`0 6 * * *`), `catchup=False`, **`max_active_runs=1`** so runs never overlap; extraction has an **`execution_timeout` of 15 minutes and one bounded retry for transient failures.
   - No search, login, cart, checkout or pagination requests in production. Public prices only, no personal data.
-  - Stop on 403, 429 or a captcha; never evade a block.
-- Only code and small excerpts are published (see `tests/samples/`). Full pages are not republished.
+  - **Immediate stop, no retries:** HTTP 403, HTTP 429 or a CAPTCHA/anti-bot challenge raises `SourceBlockedError` / `ChallengeDetectedError` and Airflow converts it to `AirflowFailException`. Ordinary transient errors allow one retry. The extraction is all-or-nothing: all 15 basket products must validate, otherwise `IncompleteExtractionError` prevents transform/load and preserves the last successful DWH snapshot. Each source runs in its own DAG, so one source's failure does not stop the others.
+  - Never evade a block: no proxy rotation, no User-Agent rotation, no CAPTCHA solving.
+- Only code and small excerpts are published (see `tests/samples/`). Full pages are not republished. R3's review (2026-12-03, Issue #64) confirmed no full Metro pages or database dumps are tracked on `main`; the remaining Metro product HTML sample is a trimmed excerpt (3,392 bytes). The unused `tests/samples/metro_category_excerpt.html` was removed in PR #66 after repository-wide reference checks confirmed it was not used by tests or production code.
+- Runtime-tested behavior vs code-level behavior: the challenge/stop paths above are unit-tested with mock HTML (45 real collected pages checked for false positives); the Airflow conversion was executed in an isolated Airflow 2.11 container with networking disabled. A real blocked-CAPTCHA event in production has not happened yet.
+- **Observed production evidence (reviewed against `main` @ `b2a5451`, before the hardening on this branch):** 7 scheduled/manual `metro_daily` runs, all `success` with 15 records each; `raw.html_pages` held 120 rows across the 15 URLs (8 fetches per URL). The reason for 8 fetches vs the 7 runs joined in the review query is not fully explained and is recorded as an open question. The review also observed two manual triggers 37 seconds apart (2026-12-01); **`max_active_runs=1` (this branch) prevents that overlap going forward.** Evidence: R4's review in Issue #64. A separate SELECT-only re-check on a different machine's production database also found a 15-page orphan batch with a single shared `collected_at` and no matching pipeline run. The date and exact timestamps are not independently verified in the current evidence set; this is recorded as a historical pre-hardening observation, not as proof about the current implementation (full analysis: `docs/evidence/task_7_9_r2_consolidation.md`).
+
+### Pending permission decisions (task 7.9)
+
+Recorded explicitly, since the terms and robots.txt are silent rather than permissive:
+
+1. **Metro Markets:** team-lead decision is to retain the bounded 15-product scraper with the safeguards above, one retry for transient failures, and no retry/bypass after blocks. Written permission has not been obtained and must remain documented; request it before expanding scope.
+2. **CBE:** team-lead decision is manual-only by default through `OFFICIAL_FILE_PATH`. Automated access remains disabled unless `OFFICIAL_FILE_AUTO_DOWNLOAD=true` is deliberately configured after an approved access decision. Written permission has not been obtained.
 
 ## Page Structure Used by the Parser
 
@@ -132,7 +142,7 @@ This table fixes only which products are tracked. Index weights are decided sepa
 
 ## Collection Code (fetch, parse, validate)
 
-The collector is `src/connectors/static_site.py` (`StaticSiteConnector`, source name `static_site`). `fetch()` requests the 15 basket product pages once per run, waits 2 seconds between requests, sends the `EcoPlatformBot/1.0 (student project)` user agent, stops immediately on HTTP 403 or 429, and never retries inside the code (retries belong to the Airflow task). Raw HTML is saved untouched into `raw.html_pages` through `src/common/raw_store.py`.
+The collector is `src/connectors/static_site.py` (`StaticSiteConnector`, source name `static_site`). `fetch()` requests the 15 basket product pages once per run, waits 2 seconds between requests, sends the `EcoPlatformBot/1.0 (student project)` user agent, stops immediately on HTTP 403 or 429, and never retries inside the code (retries belong to the Airflow task). `run()` parses and validates the full basket before persistence: only a complete 15/15 HTTP-200 validated snapshot is written to `raw.html_pages`. `raw_store.store_html_pages()` inserts the full batch in one database transaction, so a DB insert failure rolls back every page. Partial network failures, non-200 responses, or invalid product rows are logged and are not persisted; this prevents a future raw-to-staging rebuild from mixing pages from an incomplete attempt with the last successful snapshot.
 
 `parse()` extracts one structured row per page. The `product_id` fallback order is: 1) the `product:retailer_item_id` meta tag; 2) the `product_id` of the fetched page (known during collection); 3) the trailing numeric ID of the URL path. URL parsing is query-string and trailing-slash aware (`urllib.parse.urlsplit`), and IDs are never derived from product names or slugs - with no valid ID anywhere the row is rejected.
 
@@ -152,7 +162,7 @@ Offline tests: `python -m pytest tests/test_static_site.py tests/test_cleaning.p
 
 `src/transform/static_site_staging.py` rebuilds `staging.products` and `staging.prices_clean` from the stored raw pages - it never makes new HTTP requests. It re-runs the same parser and validator, takes the observation time from the raw `collected_at`, derives the Cairo-local `price_date` (task 3.6), deduplicates on `(product_id, source, price_date)` with the latest `observed_at` winning (task 3.7), keeps `old_price`, and writes both tables in one transaction (idempotent: the source's rows are deleted and rebuilt from all raw pages). Out-of-stock products stay in `staging.products` but get no price row, so `staging.prices_clean` never holds NULL prices. Build-time rejections are logged to `ops.records_rejected` with `stage = 'transform'` when a run_id is passed (task 3.8).
 
-The Metro Airflow DAG now exists: `dags/metro_daily.py` defines DAG ID `metro_daily` through R4's `make_source_dag` template, with `StaticSiteConnector` as the connector and `load_static_site_staging` as the staging builder. It runs the standard 7-task pipeline (start_run, extract_and_validate, transform, quality_gate, load, post_load_checks, finish_run) on the template's default daily schedule `0 6 * * *` (Africa/Cairo) with `retries = 3`. It stages into `staging.prices_clean` and loads the warehouse prices through `sql/load/load_prices.sql` into `dwh.fact_price`. Since R4's run_id propagation (PR #38), the pipeline passes `run_id` to the staging builder when it accepts one (`load_static_site_staging` does), so build-time rejections are logged under the real pipeline run. Note: the Compose stack creates DAGs paused, so `metro_daily` must be unpaused in the Airflow UI before it runs on schedule.
+The Metro Airflow DAG is `dags/metro_daily.py` (DAG ID `metro_daily`) and uses R4's `make_source_dag` template, `StaticSiteConnector`, and `load_static_site_staging`. It runs the standard 7-task pipeline (start_run, extract_and_validate, transform, quality_gate, load, post_load_checks, finish_run) on the daily schedule `0 6 * * *` (Africa/Cairo), with `retries = 1`, `max_active_runs = 1`, a 15-minute extraction timeout, and an all-or-nothing 15-product snapshot check. If extraction is incomplete, transform/load are skipped and the last successful DWH snapshot is preserved. It stages into `staging.prices_clean` and loads prices through `sql/load/load_prices.sql` into `dwh.fact_price`. Since R4's run_id propagation (PR #38), the pipeline passes `run_id` to the staging builder when supported, so build-time rejections are linked to the real pipeline run. The Compose stack creates DAGs paused; unpause `metro_daily` in the Airflow UI to enable its schedule.
 
 ## Known Limits
 

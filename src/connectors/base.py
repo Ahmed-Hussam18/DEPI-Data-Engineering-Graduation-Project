@@ -68,6 +68,25 @@ class ChallengeDetectedError(RuntimeError):
     """
 
 
+class SourceBlockedError(RuntimeError):
+    """The source blocked us (HTTP 403 / 429, or a block page).
+
+    A blocked request must never be retried automatically as a way to
+    overcome the block: the DAG factory converts this to
+    AirflowFailException so the task stops immediately. Ordinary transient
+    network errors keep raising plain RuntimeError/RequestException and
+    keep the configured retry policy.
+    """
+
+
+
+class IncompleteExtractionError(RuntimeError):
+    """A source returned a partial/invalid snapshot; retry before loading it."""
+
+class ManualFileUnavailableError(RuntimeError):
+    """A manual-only source has no configured local file; do not retry."""
+
+
 def is_number(x):
     """True for real finite numbers (bool and NaN/inf are not numbers here)."""
     if isinstance(x, bool) or not isinstance(x, (int, float)):

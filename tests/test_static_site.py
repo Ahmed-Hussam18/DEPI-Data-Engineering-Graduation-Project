@@ -613,46 +613,155 @@ def test_mismatching_visible_price_still_rejected():
 
 # ------------------------------------------------------- run() integration
 
-def test_store_raw_saves_every_page(monkeypatch):
+def test_store_raw_saves_complete_batch_with_fetch_timestamps(monkeypatch):
     saved = []
 
-    def fake_store(source, url, http_status, html, collected_at=None):
-        saved.append({"source": source, "url": url,
-                      "http_status": http_status, "html": html,
-                      "collected_at": collected_at})
+    def fake_store(source, pages):
+        saved.append((source, list(pages)))
 
     from src.common import raw_store
-    monkeypatch.setattr(raw_store, "store_html_page", fake_store)
+    monkeypatch.setattr(raw_store, "store_html_pages", fake_store)
 
     connector, _sleeps = make_connector(ok_session())
     pages = connector.fetch()
     connector.store_raw(pages)
-    assert len(saved) == 15
-    for row, page in zip(saved, pages):
-        assert row["source"] == "static_site"
+
+    assert len(saved) == 1  # one atomic batch, not 15 independent transactions
+    source, batch = saved[0]
+    assert source == "static_site"
+    assert len(batch) == 15
+    for row, page in zip(batch, pages):
         assert row["http_status"] == 200
         assert row["url"] in {e["url"] for e in BASKET}
-        # each page's real fetch instant reaches raw_store as collected_at
-        assert row["collected_at"] == page["fetched_at"]
+        assert row["fetched_at"] == page["fetched_at"]
 
 
 def test_run_stores_parses_and_validates(monkeypatch):
     saved = []
     from src.common import raw_store
-    monkeypatch.setattr(raw_store, "store_html_page",
-                        lambda **kw: saved.append(kw))
+    monkeypatch.setattr(
+        raw_store, "store_html_pages",
+        lambda source, pages: saved.append((source, list(pages))),
+    )
 
     connector, _sleeps = make_connector(ok_session())
     valid, rejected = connector.run(store=True)
-    assert len(saved) == 15                       # raw saved first
-    assert all(s["collected_at"] for s in saved)  # fetch instant reaches raw_store
-    assert len(valid) == 15 and rejected == []    # rows parsed from the pages
+    assert len(saved) == 1  # the 15 pages are persisted as one atomic batch
+    source, batch = saved[0]
+    assert source == "static_site"
+    assert len(batch) == 15
+    assert all(page["fetched_at"] for page in batch)
+    assert len(valid) == 15 and rejected == []  # rows parsed from the pages
     for row in valid:
         assert row["source"] == "static_site"
         assert set(row) == ROW_KEYS
         assert datetime.fromisoformat(row["observed_at"])  # Cairo ISO stamp
-    again, rejected_again = connector.run(store=False)  # fresh fetch: new stamp
+    again, rejected_again = connector.run(store=False)  # fresh fetch: no persistence
     assert len(again) == 15 and rejected_again == []
+    assert len(saved) == 1
+
+
+def test_run_does_not_persist_partial_fetch(monkeypatch):
+    session = ok_session()
+    failed_url = BASKET[4]["url"]
+    session.pages[failed_url] = requests.ConnectionError("timeout")
+    stored = []
+
+    from src.common import raw_store
+    monkeypatch.setattr(raw_store, "store_html_pages",
+                        lambda source, pages: stored.append(list(pages)))
+
+    connector, _sleeps = make_connector(session)
+    valid, rejected = connector.run(store=True)
+
+    assert len(valid) == 14
+    assert rejected == []
+    assert connector.failed[0]["url"] == failed_url
+    assert stored == []
+
+
+@pytest.mark.parametrize("failure_kind", ["http_status", "invalid_html"])
+def test_run_does_not_persist_invalid_snapshot(monkeypatch, failure_kind):
+    session = ok_session()
+    failed_url = BASKET[0]["url"]
+    original = session.pages[failed_url]["text"]
+    if failure_kind == "http_status":
+        session.pages[failed_url] = {"status_code": 503, "text": original}
+    else:
+        session.pages[failed_url] = {"status_code": 200, "text": "<html>not a product</html>"}
+    stored = []
+
+    from src.common import raw_store
+    monkeypatch.setattr(raw_store, "store_html_pages",
+                        lambda source, pages: stored.append(list(pages)))
+
+    connector, _sleeps = make_connector(session)
+    valid, rejected = connector.run(store=True)
+
+    assert len(valid) == 14
+    assert len(rejected) == 1
+    assert stored == []
+
+
+def test_store_html_pages_uses_one_transaction_and_rolls_back_on_failure(monkeypatch):
+    from src.common import raw_store
+
+    class FakeCursor:
+        def __init__(self, connection):
+            self.connection = connection
+            self.rows = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def executemany(self, _sql, rows):
+            self.rows = list(rows)
+            if self.connection.fail:
+                raise RuntimeError("insert failed")
+
+    class FakeConnection:
+        def __init__(self, fail=False):
+            self.fail = fail
+            self.committed = False
+            self.rolled_back = False
+            self.closed = False
+            self.fake_cursor = FakeCursor(self)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            self.rolled_back = exc_type is not None
+            self.committed = exc_type is None
+            return False
+
+        def cursor(self):
+            return self.fake_cursor
+
+        def close(self):
+            self.closed = True
+
+    pages = [
+        {"url": f"https://example.test/{i}", "http_status": 200,
+         "html": f"<html>{i}</html>", "fetched_at": FIXED_TIME}
+        for i in range(15)
+    ]
+    connection = FakeConnection()
+    monkeypatch.setattr(raw_store, "_connect", lambda: connection)
+
+    assert raw_store.store_html_pages("static_site", pages) == 15
+    assert len(connection.fake_cursor.rows) == 15
+    assert connection.committed and not connection.rolled_back and connection.closed
+
+    broken_connection = FakeConnection(fail=True)
+    monkeypatch.setattr(raw_store, "_connect", lambda: broken_connection)
+    with pytest.raises(RuntimeError, match="insert failed"):
+        raw_store.store_html_pages("static_site", pages)
+    assert broken_connection.rolled_back
+    assert not broken_connection.committed and broken_connection.closed
 
 
 def test_sample_page_shape_matches_fetch_output():

@@ -1,12 +1,14 @@
 """Static site connector (Metro Markets): scraper + parser (tasks 2.6, 2.7, 3.1-3.5).
 
 fetch() requests the 15 basket product pages once per run and keeps the HTML
-untouched; store_raw() saves every page in raw.html_pages through
-src/common/raw_store.py. parse() extracts one price row per page and
-validate() checks the structure; the shared cleaning helpers live in
-src/common/cleaning.py (Arabic digits 3.3, Arabic text 3.4, units 3.5) and
-are applied BEFORE validation, so an Arabic-digit price is normalised instead
-of being rejected. The raw HTML is kept whatever the cleaning result is.
+untouched. run() parses and validates the entire basket before raw persistence:
+only a complete 15/15 HTTP-200 validated snapshot is committed to raw.html_pages,
+and the batch is inserted in one database transaction. Partial, blocked,
+non-200 or structurally invalid collections are not persisted, so a later
+raw-to-staging rebuild cannot mix partial attempts into a successful daily
+snapshot. parse() extracts one price row per page and validate() checks the
+structure; shared cleaning helpers live in src/common/cleaning.py (Arabic digits
+3.3, Arabic text 3.4, units 3.5) and run BEFORE validation.
 Timezone/deduplication and the staging builder are later tasks (3.6+).
 
 Parser rules (docs/sources.md, "Page Structure Used by the Parser"):
@@ -52,7 +54,13 @@ from bs4 import BeautifulSoup
 
 from src.common import cleaning
 
-from .base import BaseConnector, ChallengeDetectedError, is_number, reject
+from .base import (
+    BaseConnector,
+    ChallengeDetectedError,
+    SourceBlockedError,
+    is_number,
+    reject,
+)
 
 try:
     from zoneinfo import ZoneInfo
@@ -184,7 +192,7 @@ class StaticSiteConnector(BaseConnector):
             self.last_endpoint = url
             self.last_status = resp.status_code
             if resp.status_code in BLOCKED_STATUSES:
-                raise RuntimeError(
+                raise SourceBlockedError(
                     f"static_site: blocked by the site (HTTP {resp.status_code}): {url}")
             if self._looks_like_challenge(resp):
                 raise ChallengeDetectedError(
@@ -199,17 +207,44 @@ class StaticSiteConnector(BaseConnector):
             raise RuntimeError("static_site: no page could be fetched")
         return pages
 
+    def run(self, store=True):
+        """Fetch, parse and validate the basket; persist only a complete snapshot.
+
+        A partial or invalid batch must not enter raw.html_pages: the staging
+        builder rebuilds from that table, so storing an incomplete attempt
+        could otherwise mix newer partial prices with an older successful
+        collection on the next rebuild.
+        """
+        raw = self.fetch()
+        successful_pages = [page for page in raw if page["http_status"] == 200]
+        non_success_pages = [page for page in raw if page["http_status"] != 200]
+
+        rows = self.parse(successful_pages)
+        valid, rejected = self.validate(rows)
+        rejected.extend(
+            reject(
+                {"product_id": page.get("product_id"), "url": page.get("url")},
+                f"HTTP status {page['http_status']} is not 200",
+            )
+            for page in non_success_pages
+        )
+
+        complete_snapshot = (
+            len(raw) == len(self.basket)
+            and not self.failed
+            and not non_success_pages
+            and not rejected
+            and len(valid) == len(self.basket)
+        )
+        if store and complete_snapshot:
+            self.store_raw(raw)
+        return valid, rejected
+
     def store_raw(self, raw):
-        """Save every fetched page untouched in raw.html_pages, keeping each
-        page's original fetch instant as collected_at (falls back to the
-        database DEFAULT now() when a page has no fetched_at)."""
+        """Commit the complete HTML batch atomically, preserving fetch timestamps."""
         from src.common import raw_store
 
-        for page in raw:
-            raw_store.store_html_page(source=self.name, url=page["url"],
-                                      http_status=page["http_status"],
-                                      html=page["html"],
-                                      collected_at=page.get("fetched_at"))
+        raw_store.store_html_pages(self.name, raw)
 
     @staticmethod
     def _url_product_id(url):

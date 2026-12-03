@@ -89,6 +89,49 @@ def test_fetch_falls_back_to_local_file(tmp_path):
     assert valid
 
 
+
+def test_manual_only_reuses_read_only_file_when_source_and_raw_dir_are_same(
+    monkeypatch, tmp_path
+):
+    import builtins
+    import hashlib
+    import shutil
+    import stat
+    from pathlib import Path
+
+    raw_dir = tmp_path / "raw_files"
+    raw_dir.mkdir()
+    local_file = raw_dir / os.path.basename(SAMPLE)
+    shutil.copyfile(SAMPLE, local_file)
+    original_bytes = local_file.read_bytes()
+
+    # Make the workbook read-only. The guarded open below also makes the test
+    # deterministic when it runs as root (root can otherwise write chmod-444 files).
+    local_file.chmod(local_file.stat().st_mode & ~stat.S_IWUSR & ~stat.S_IWGRP & ~stat.S_IWOTH)
+    original_open = builtins.open
+
+    def reject_writes_to_read_only_source(file, mode="r", *args, **kwargs):
+        try:
+            is_source_file = os.path.samefile(file, local_file)
+        except (OSError, TypeError):
+            is_source_file = False
+        if is_source_file and any(flag in mode for flag in ("w", "a", "x", "+")):
+            raise PermissionError("read-only source workbook must not be rewritten")
+        return original_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", reject_writes_to_read_only_source)
+    monkeypatch.delenv("OFFICIAL_FILE_AUTO_DOWNLOAD", raising=False)
+
+    connector = OfficialFileConnector(save_dir=str(raw_dir))
+    connector.LOCAL_PATH = str(local_file)
+
+    info = connector.fetch()
+
+    assert Path(info["file_path"]).resolve() == local_file.resolve()
+    assert info["size_bytes"] == len(original_bytes)
+    assert info["sha256"] == hashlib.sha256(original_bytes).hexdigest()
+    assert local_file.read_bytes() == original_bytes
+
 def test_fetch_without_fallback_explains_what_to_do(tmp_path):
     class Blocked:
         def get(self, *a, **k):

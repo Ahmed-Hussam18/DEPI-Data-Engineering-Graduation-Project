@@ -23,7 +23,32 @@ jobs:
           python -m pip install -r requirements-dev.txt -r api/requirements.txt
 
       - name: Run Ruff
-        run: ruff check api
+        run: ruff check api src/common/raw_store.py src/connectors/official_file.py tests/test_captcha_retry.py tests/test_cleaning.py tests/test_official_cbe_cpi.py
+
+      - name: Compile project source and DAGs
+        run: python -m compileall -q src dags tests
 
       - name: Run tests
         run: pytest
+
+  airflow-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build project Airflow image
+        run: docker build -f docker/airflow/Dockerfile -t depi-airflow-tests ./docker/airflow
+
+      - name: Run Airflow DAG regression tests
+        run: |
+          docker run --rm \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            -e AIRFLOW_HOME=/tmp/airflow-ci \
+            -e AIRFLOW__CORE__DAGS_FOLDER=/opt/airflow/dags \
+            -e AIRFLOW__LOGGING__BASE_LOG_FOLDER=/tmp/airflow-ci/logs \
+            -v "${{ github.workspace }}:/opt/airflow" \
+            -w /opt/airflow \
+            --entrypoint bash depi-airflow-tests \
+            -lc "python -m pip install --no-cache-dir pytest && python -c 'import airflow, requests; print(\"Airflow\", airflow.__version__, \"requests\", requests.__version__)' && PYTHONPATH=/opt/airflow python -m pytest -q -p no:cacheprovider tests/test_captcha_retry.py"

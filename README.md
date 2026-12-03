@@ -49,7 +49,7 @@ Wait about 2 minutes, then check `docker compose ps`. All services should be run
 | Grafana | http://localhost:3000 |
 | Postgres | localhost:5432 |
 
-Logins come from `.env`. The database schema is created automatically on first start. Grafana loads the dashboards from `grafana/dashboards/` automatically.
+All published ports are bound to `127.0.0.1` (local development only - nothing is reachable from other machines; service-to-service traffic uses the internal Docker network). This is a development configuration, not a production-hardened deployment. Logins come from `.env` (git-ignored; copy `.env.example` and change every value). The database schema is created automatically on first start. Grafana loads the dashboards from `grafana/dashboards/` automatically.
 
 ### Turn on the schedules
 
@@ -80,7 +80,7 @@ Sources and credits:
 - Currency API: [fawazahmed0/exchange-api](https://github.com/fawazahmed0/exchange-api), CC0 licence.
 - World Bank open data: indicator FP.CPI.TOTL.ZG for Egypt.
 - Central Bank of Egypt, Economic Research time series (index calculated by CAPMAS).
-- Metro Markets: product pages scraped politely (2 seconds between requests, clear user agent, stops on HTTP 403 or 429).
+- Metro Markets: product pages scraped politely (2 seconds between requests, clear user agent, stops immediately on HTTP 403, 429 or a detected CAPTCHA - no retries against a block).
 
 Full details of every source are in [docs/sources.md](docs/sources.md).
 
