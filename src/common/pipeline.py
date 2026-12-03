@@ -90,6 +90,7 @@ def make_source_dag(dag_id, source, connector_cls, staging_fn, staging_table,
         except (ChallengeDetectedError, SourceBlockedError, ManualFileUnavailableError) as exc:
             log.error("Source unavailable for source=%s: %s", source, exc)
             raise AirflowFailException(str(exc)) from exc
+        ops_log.log_rejected_rows(source, "validate", rejected, _run_id(ti))
         if expected_records is not None:
             failed_pages = getattr(connector, "failed", []) or []
             if len(valid) != expected_records or rejected or failed_pages:
@@ -99,7 +100,6 @@ def make_source_dag(dag_id, source, connector_cls, staging_fn, staging_table,
                     f"got {len(valid)}; rejected={len(rejected)}; failed_product_ids={failed_ids}. "
                     "Transform/load were skipped to preserve the last successful DWH snapshot."
                 )
-        ops_log.log_rejected_rows(source, "validate", rejected, _run_id(ti))
         log.info("Extracted source=%s valid=%d rejected=%d", source, len(valid), len(rejected))
         return {"valid": len(valid), "rejected": len(rejected)}
 
