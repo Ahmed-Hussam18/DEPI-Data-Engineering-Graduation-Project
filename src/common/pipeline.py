@@ -23,6 +23,7 @@ from airflow.operators.python import PythonOperator
 from src.common import ops_log
 from src.connectors.base import (
     ChallengeDetectedError,
+    IncompleteExtractionError,
     ManualFileUnavailableError,
     SourceBlockedError,
 )
