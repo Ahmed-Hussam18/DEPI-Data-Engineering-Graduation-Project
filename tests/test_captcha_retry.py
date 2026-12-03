@@ -1,18 +1,12 @@
-"""CAPTCHA retry-handling tests (task 7.9 follow-up).
+"""Responsible-scraping retry and incomplete-batch regression tests.
 
-Connector level (always runs, no Airflow needed):
-  - the challenge is raised as ChallengeDetectedError (a RuntimeError subclass),
-  - HTTP 403 / 429 keep raising a PLAIN RuntimeError (so they keep the normal
-    Airflow retry policy - only the challenge is converted to a hard fail).
+Connector-level tests run without Airflow. DAG-factory tests run only where
+Airflow is installed (for example, inside the Airflow image).
 
-DAG factory level (runs only where Airflow is installed, e.g. the Airflow
-image; skipped locally with a clear reason):
-  - extract_and_validate converts ChallengeDetectedError into
-    AirflowFailException => the task fails for good without retries,
-  - a plain RuntimeError still propagates as-is (retriable),
-  - the retry policy of ALL sources is unchanged (retries=3, 5 min).
-
-Everything runs on fakes: no DAG is executed, no HTTP request is made.
+Blocked/challenged requests fail without retries. Ordinary transient failures
+remain retryable. Metro additionally requires a complete 15-product snapshot
+before transform/load may run. All connector tests use fakes; no live request
+is made.
 """
 from datetime import timedelta
 
