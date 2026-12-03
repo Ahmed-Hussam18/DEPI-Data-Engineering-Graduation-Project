@@ -13,8 +13,10 @@ Airflow coordinates extraction, raw persistence, staging transformation, data-qu
 
     start_run -> extract_and_validate -> transform -> quality_gate -> load -> post_load_checks -> finish_run
 
-- **Retries & failure tracking:** `retries=3`, `retry_delay=5 minutes`, `catchup=False`.
-- **Final failure callback:** `_on_failure` updates `ops.pipeline_runs` with `status='failed'` and `error_message` when retries are exhausted.
+- **Retries & failure tracking:** default `retries=3` and `retry_delay=5 minutes` (fx_gold, world_bank, metro); `official_file_monthly` is conservative at `retries=2` (task 7.9). `catchup=False`, `max_active_runs=1` (one run per source at a time).
+- **Blocked vs transient errors (task 7.9):** HTTP 403/429 and CAPTCHA/anti-bot challenges raise `SourceBlockedError` / `ChallengeDetectedError` (`src/connectors/base.py`), which `extract_and_validate` converts to `AirflowFailException` - the task fails **immediately with no retries** (a blocked request is never retried to overcome the block). Ordinary transient network errors keep the plain retry policy above.
+- **Final failure callback:** `_on_failure` updates `ops.pipeline_runs` with `status='failed'` and `error_message` when the task fails for good - immediately for blocked/challenge errors (`AirflowFailException`), or after retries are exhausted for ordinary errors.
+- **Metro scraping task hard stop:** `dags/metro_daily.py` sets `extract_timeout=timedelta(minutes=15)` on `extract_and_validate` (a real run takes about one minute).
 - **Staging `run_id` propagation:** `_call_staging()` inspects the staging function signature and passes `run_id=run_id` when supported (used by `load_static_site_staging(run_id=None)` to link transform rejections in `ops.records_rejected`), while keeping zero-argument staging functions compatible.
 - **Warehouse loading:** `load` executes the source SQL script under `sql/load/` (`load_fx_gold.sql`, `load_indicators.sql`, `load_prices.sql`).
 - **Timezone:** `Africa/Cairo` (`AIRFLOW__CORE__DEFAULT_TIMEZONE: Africa/Cairo` in `docker-compose.yml` and `pendulum` start dates).

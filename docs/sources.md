@@ -83,7 +83,7 @@ Other candidates we did not choose: CAPMAS monthly bulletin (PDF, harder to pars
 ## Responsible Scraping
 
 - robots.txt (checked 2026-10-22 and **re-checked 2026-12-03**, HTTP 200): `User-agent: *` with an empty `Disallow:`, so nothing is disallowed. An open robots.txt grants no permission - politeness rules below are ours.
-- Terms and Conditions (https://www.metro-markets.com/terms-and-conditions, checked 2026-10-22 and re-checked 2026-12-03, HTTP 200): no clause about robots, crawling, scraping or automated access was found. The terms do not grant explicit permission either, and no written permission has been requested yet (**PENDING** - team decision documented below).
+- Terms and Conditions (https://www.metro-markets.com/terms-and-conditions, checked 2026-10-22 and re-checked 2026-12-03, HTTP 200): no clause about robots, crawling, scraping or automated access was found. R1's full review (2026-12-03, Issue #64) reached the same conclusion for both https://www.metro-markets.com and https://egypt.metro-markets.com, and notes a contact address (contact@metro-markets.com) exists for permission requests. The terms do not grant explicit permission, and no written permission has been requested yet (**PENDING** - the team decision is recorded in "Pending permission decisions" below).
 - Because robots.txt is fully open, the politeness rules come from us:
   - Identify the bot: `User-Agent: EcoPlatformBot/1.0 (student project)` (code: `src/connectors/static_site.py`). The CBE browser User-Agent disguise was removed on 2026-12-03.
   - At least 2 seconds between requests (`DELAY_SECONDS = 2`).
@@ -91,8 +91,16 @@ Other candidates we did not choose: CAPMAS monthly bulletin (PDF, harder to pars
   - No search, login, cart, checkout or pagination requests in production. Public prices only, no personal data.
   - **Immediate stop, no retries:** HTTP 403, HTTP 429 or a CAPTCHA/anti-bot challenge raises `SourceBlockedError` / `ChallengeDetectedError` (`src/connectors/base.py`), which the DAG factory (`src/common/pipeline.py`) converts to `AirflowFailException` - the task fails for good and Airflow never schedules a retry of a blocked request. Ordinary transient network errors keep the normal policy (`retries=3`, `retry_delay=5min`, failures of one page recorded in `self.failed` and the run continues).
   - Never evade a block: no proxy rotation, no User-Agent rotation, no CAPTCHA solving.
-- Only code and small excerpts are published (see `tests/samples/`). Full pages are not republished.
+- Only code and small excerpts are published (see `tests/samples/`). Full pages are not republished. R3's review (2026-12-03, Issue #64) confirmed no full Metro pages or database dumps are tracked on `main`; the two Metro HTML files are trimmed excerpts (3,392 and 4,429 bytes). **Note:** `tests/samples/metro_category_excerpt.html` is a reference artifact of the original category-page verification - it is NOT consumed by any test (verified by repository-wide search); removal is deferred to a team decision.
 - Runtime-tested behavior vs code-level behavior: the challenge/stop paths above are unit-tested with mock HTML (45 real collected pages checked for false positives); the Airflow conversion was executed in an isolated Airflow 2.11 container with networking disabled. A real blocked-CAPTCHA event in production has not happened yet.
+- **Observed production evidence (reviewed against `main` @ `b2a5451`, before the hardening on this branch):** 7 scheduled/manual `metro_daily` runs, all `success` with 15 records each; `raw.html_pages` held 120 rows across the 15 URLs (8 fetches per URL). The reason for 8 fetches vs the 7 runs joined in the review query is not fully explained and is recorded as an open question. The review also observed two manual triggers 37 seconds apart (2026-12-01); **`max_active_runs=1` (this branch) prevents that overlap going forward.** Evidence: R4's review in Issue #64.
+
+### Pending permission decisions (task 7.9)
+
+Recorded explicitly, since the terms and robots.txt are silent rather than permissive:
+
+1. **Metro Markets:** whether to request written permission via contact@metro-markets.com, or to rely on the documented politeness controls above. **Team decision PENDING.**
+2. **CBE:** whether written permission is requested, or the automated attempt (honest bot User-Agent, currently answered with 403) is kept or removed entirely, leaving only the manual `OFFICIAL_FILE_PATH` fallback. **R1 approval / team decision PENDING.**
 
 ## Page Structure Used by the Parser
 
