@@ -45,6 +45,9 @@ jobs:
         run: |
           docker run --rm \
             -e PYTHONDONTWRITEBYTECODE=1 \
+            -e AIRFLOW_HOME=/tmp/airflow-ci \
+            -e AIRFLOW__CORE__DAGS_FOLDER=/opt/airflow/dags \
+            -e AIRFLOW__LOGGING__BASE_LOG_FOLDER=/tmp/airflow-ci/logs \
             -v "${{ github.workspace }}:/opt/airflow" \
             -w /opt/airflow \
             --entrypoint bash depi-airflow-tests \
