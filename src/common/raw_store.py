@@ -85,14 +85,13 @@ def store_html_pages(source, pages):
 
     conn = _connect()
     try:
-        with conn:
-            with conn.cursor() as cur:
-                cur.executemany(
-                    "INSERT INTO raw.html_pages "
-                    "(source, url, http_status, html, collected_at) "
-                    "VALUES (%s, %s, %s, %s, %s)",
-                    rows,
-                )
+        with conn, conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO raw.html_pages "
+                "(source, url, http_status, html, collected_at) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                rows,
+            )
         return len(rows)
     finally:
         conn.close()
