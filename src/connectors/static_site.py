@@ -52,7 +52,13 @@ from bs4 import BeautifulSoup
 
 from src.common import cleaning
 
-from .base import BaseConnector, ChallengeDetectedError, is_number, reject
+from .base import (
+    BaseConnector,
+    ChallengeDetectedError,
+    SourceBlockedError,
+    is_number,
+    reject,
+)
 
 try:
     from zoneinfo import ZoneInfo
@@ -184,7 +190,7 @@ class StaticSiteConnector(BaseConnector):
             self.last_endpoint = url
             self.last_status = resp.status_code
             if resp.status_code in BLOCKED_STATUSES:
-                raise RuntimeError(
+                raise SourceBlockedError(
                     f"static_site: blocked by the site (HTTP {resp.status_code}): {url}")
             if self._looks_like_challenge(resp):
                 raise ChallengeDetectedError(

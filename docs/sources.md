@@ -59,7 +59,7 @@ Known limits (be honest in the demo):
 - Months not published yet are empty cells. We skip them, we do not store NULL.
 - Gaps inside the source file: 2007-09 to 2008-06 and 2009-09 to 2010-06 (those two sheets only hold the first months in the "All Items" row layout we read).
 - The 2006/07 sheet labels August 2006 as "Aug.2007" (typo in the source). The parser takes the year from the fiscal year, not from each label.
-- The CBE firewall can answer 403 ("Request Rejected") to scripts. The connector sends a browser User-Agent and checks the download really is an Excel file. If it is still blocked, download the file by hand and set `OFFICIAL_FILE_PATH` (the connector then saves and registers that copy in `raw.files`).
+- The CBE firewall answers 403 ("Request Rejected") to bot-like clients. **Compliance decision (task 7.9, 2026-12-03):** the automated download identifies itself with the project's bot User-Agent `EcoPlatformBot/1.0 (student project)` - it is never disguised as a human browser, and there is no proxy rotation, User-Agent rotation or CAPTCHA bypass. A 403/429 raises `SourceBlockedError`, which Airflow converts to a permanent task failure (no retries against the wall). **The supported path is the manual fallback:** download the file by hand from the CBE time-series page and set `OFFICIAL_FILE_PATH` (the connector then saves and registers that copy in `raw.files`). Written permission from CBE is **PENDING** - R1 approval to keep the automated attempt at all is **PENDING**; an open robots.txt grants no permission.
 - Headline inflation (the annual %) is not in this file. It is the YOY we compute from the index.
 
 Other candidates we did not choose: CAPMAS monthly bulletin (PDF, harder to parse), CBE core inflation (published as PDF press releases).
@@ -82,15 +82,17 @@ Other candidates we did not choose: CAPMAS monthly bulletin (PDF, harder to pars
 
 ## Responsible Scraping
 
-- robots.txt (checked 2026-10-22): `User-agent: *` with an empty `Disallow:`, so nothing is disallowed.
-- Terms and Conditions (https://www.metro-markets.com/terms-and-conditions, checked 2026-10-22): no clause about robots, crawling, scraping or automated access was found. The terms do not grant explicit permission either, and no written permission has been requested yet.
+- robots.txt (checked 2026-10-22 and **re-checked 2026-12-03**, HTTP 200): `User-agent: *` with an empty `Disallow:`, so nothing is disallowed. An open robots.txt grants no permission - politeness rules below are ours.
+- Terms and Conditions (https://www.metro-markets.com/terms-and-conditions, checked 2026-10-22 and re-checked 2026-12-03, HTTP 200): no clause about robots, crawling, scraping or automated access was found. The terms do not grant explicit permission either, and no written permission has been requested yet (**PENDING** - team decision documented below).
 - Because robots.txt is fully open, the politeness rules come from us:
-  - Identify the bot: `User-Agent: EcoPlatformBot/1.0 (student project)`.
-  - At least 2 seconds between requests.
-  - Production reads only the 15 basket product pages, once per day (about 15 requests).
+  - Identify the bot: `User-Agent: EcoPlatformBot/1.0 (student project)` (code: `src/connectors/static_site.py`). The CBE browser User-Agent disguise was removed on 2026-12-03.
+  - At least 2 seconds between requests (`DELAY_SECONDS = 2`).
+  - Production reads only the 15 basket product pages, once per day (about 15 requests). Schedule: daily 06:00 Africa/Cairo (`0 6 * * *`), `catchup=False`, **`max_active_runs=1`** so runs never overlap, and the scraping task has an **`execution_timeout` of 15 minutes**.
   - No search, login, cart, checkout or pagination requests in production. Public prices only, no personal data.
-  - Stop on 403, 429 or a captcha; never evade a block.
+  - **Immediate stop, no retries:** HTTP 403, HTTP 429 or a CAPTCHA/anti-bot challenge raises `SourceBlockedError` / `ChallengeDetectedError` (`src/connectors/base.py`), which the DAG factory (`src/common/pipeline.py`) converts to `AirflowFailException` - the task fails for good and Airflow never schedules a retry of a blocked request. Ordinary transient network errors keep the normal policy (`retries=3`, `retry_delay=5min`, failures of one page recorded in `self.failed` and the run continues).
+  - Never evade a block: no proxy rotation, no User-Agent rotation, no CAPTCHA solving.
 - Only code and small excerpts are published (see `tests/samples/`). Full pages are not republished.
+- Runtime-tested behavior vs code-level behavior: the challenge/stop paths above are unit-tested with mock HTML (45 real collected pages checked for false positives); the Airflow conversion was executed in an isolated Airflow 2.11 container with networking disabled. A real blocked-CAPTCHA event in production has not happened yet.
 
 ## Page Structure Used by the Parser
 

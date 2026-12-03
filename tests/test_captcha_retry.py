@@ -94,18 +94,20 @@ def test_captcha_raises_challenge_detected_error():
     assert "CAPTCHA" in str(excinfo.value)
 
 
-def test_403_and_429_stay_plain_runtime_error():
-    """Blocked statuses keep the OLD behavior: a plain RuntimeError, NOT
-    ChallengeDetectedError - so they keep the normal retry policy."""
+def test_403_and_429_become_source_blocked_error():
+    """Blocked statuses raise SourceBlockedError (a RuntimeError subclass) so
+    the DAG layer converts them to a hard fail - a blocked request must never
+    be retried as a way to overcome the block."""
+    from src.connectors.base import SourceBlockedError
     from src.connectors.static_site import BASKET
 
     for status in (403, 429):
         session = FakeSession(full_basket(
             {BASKET[0]["url"]: {"status_code": status, "text": "blocked"}}))
         connector, _sleeps = make_connector(session)
-        with pytest.raises(RuntimeError) as excinfo:
+        with pytest.raises(SourceBlockedError) as excinfo:
             connector.fetch()
-        assert not isinstance(excinfo.value, ChallengeDetectedError)
+        assert isinstance(excinfo.value, RuntimeError)   # backwards compatible
         assert str(status) in str(excinfo.value)
 
 
@@ -173,6 +175,21 @@ def test_challenge_becomes_airflow_fail_exception():
     assert "CAPTCHA" in str(excinfo.value)
 
 
+def test_blocked_becomes_airflow_fail_exception():
+    """HTTP 403/429 => AirflowFailException => immediate stop, no retries."""
+    pytest.importorskip("airflow", reason="DAG factory tests need Airflow")
+    from airflow.exceptions import AirflowFailException
+
+    from src.connectors.base import SourceBlockedError
+
+    dag = build_dag(lambda: _FakeStoreConnector(
+        SourceBlockedError("static_site: blocked by the site (HTTP 403)")))
+    task = dag.task_dict["extract_and_validate"]
+    with pytest.raises(AirflowFailException) as excinfo:
+        task.python_callable(_FakeTI())
+    assert "403" in str(excinfo.value)
+
+
 def test_plain_error_is_not_converted_keeps_retry_policy():
     """Any other error propagates as-is (NOT AirflowFailException), so it
     keeps the normal retry policy (retries=3, retry_delay=5 min)."""
@@ -187,9 +204,10 @@ def test_plain_error_is_not_converted_keeps_retry_policy():
     assert "transient boom" in str(excinfo.value)
 
 
-def test_retry_policy_of_all_sources_unchanged():
-    """Building the factory for every source still yields retries=3 and a
-    5-minute delay - the CAPTCHA change touches nothing else."""
+def test_retry_policy_unchanged_except_official_file():
+    """Ordinary sources keep retries=3; official_file_monthly is conservative
+    at 2 (monthly cadence; blocked responses already fail fast). The CAPTCHA
+    change touches no other default."""
     pytest.importorskip("airflow", reason="DAG factory tests need Airflow")
     from src.connectors.fx_gold import FxGoldConnector
     from src.connectors.official_file import OfficialFileConnector
@@ -197,13 +215,40 @@ def test_retry_policy_of_all_sources_unchanged():
     from src.connectors.world_bank import WorldBankConnector
 
     cases = [
-        ("fx_gold", FxGoldConnector),
-        ("world_bank", WorldBankConnector),
-        ("official_file", OfficialFileConnector),
-        ("static_site", StaticSiteConnector),
+        ("fx_gold", FxGoldConnector, 3),
+        ("world_bank", WorldBankConnector, 3),
+        ("static_site", StaticSiteConnector, 3),
+        ("official_file", OfficialFileConnector, 2),
     ]
-    for source, connector_cls in cases:
+    for source, connector_cls, expected in cases:
         dag = build_dag(connector_cls, dag_id=f"test_retry_{source}")
-        assert dag.default_args["retries"] == 3, source
+        assert dag.default_args["retries"] == expected, source
         assert dag.default_args["retry_delay"] == timedelta(minutes=5), source
         assert dag.default_args["on_failure_callback"] is not None, source
+
+
+def test_dag_concurrency_and_extract_timeout():
+    """Task 7.9: every source DAG runs one run at a time
+    (max_active_runs=1); the Metro scraping task has a 15-minute hard stop."""
+    pytest.importorskip("airflow", reason="DAG factory tests need Airflow")
+    from datetime import timedelta as _td
+
+    from src.connectors.fx_gold import FxGoldConnector
+    from src.connectors.official_file import OfficialFileConnector
+    from src.connectors.static_site import StaticSiteConnector
+    from src.connectors.world_bank import WorldBankConnector
+
+    for source, connector_cls in (("fx_gold", FxGoldConnector),
+                                  ("world_bank", WorldBankConnector),
+                                  ("official_file", OfficialFileConnector),
+                                  ("static_site", StaticSiteConnector)):
+        dag = build_dag(connector_cls, dag_id=f"test_conc_{source}")
+        assert dag.max_active_runs == 1, source
+
+    metro = build_dag(StaticSiteConnector, dag_id="test_conc_metro_timeout")
+    assert metro.max_active_runs == 1
+    extract = metro.task_dict["extract_and_validate"]
+    assert extract.execution_timeout == _td(minutes=15)
+    for task_id, task in metro.task_dict.items():
+        if task_id != "extract_and_validate":
+            assert task.execution_timeout is None, task_id

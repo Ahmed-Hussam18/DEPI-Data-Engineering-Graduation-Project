@@ -49,7 +49,7 @@ Wait about 2 minutes, then check `docker compose ps`. All services should be run
 | Grafana | http://localhost:3000 |
 | Postgres | localhost:5432 |
 
-Logins come from `.env`. The database schema is created automatically on first start. Grafana loads the dashboards from `grafana/dashboards/` automatically.
+All published ports are bound to `127.0.0.1` (local development only - nothing is reachable from other machines; service-to-service traffic uses the internal Docker network). This is a development configuration, not a production-hardened deployment. Logins come from `.env` (git-ignored; copy `.env.example` and change every value). The database schema is created automatically on first start. Grafana loads the dashboards from `grafana/dashboards/` automatically.
 
 ### Turn on the schedules
 

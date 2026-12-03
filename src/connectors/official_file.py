@@ -24,7 +24,12 @@ from typing import ClassVar
 
 import requests
 
-from .base import BaseConnector, is_number, reject
+from .base import (
+    BaseConnector,
+    SourceBlockedError,
+    is_number,
+    reject,
+)
 
 REQUIRED = ("source", "indicator_code", "country", "period", "value")
 
@@ -134,14 +139,13 @@ def _looks_like_excel(content):
 
 class OfficialFileConnector(BaseConnector):
     name = "official_file"
+    # Compliance (task 7.9): the automated download identifies itself with the
+    # project's bot User-Agent - it is NOT disguised as a human browser. CBE's
+    # firewall currently answers this with 403, so the supported path is the
+    # manual fallback (OFFICIAL_FILE_PATH). Written permission from CBE is
+    # PENDING; no proxy/UA rotation or CAPTCHA bypass exists or will be added.
     HEADERS: ClassVar[dict[str, str]] = {
         "User-Agent": "EcoPlatformBot/1.0 (student project)"
-    }
-    # The CBE firewall rejects bot-like clients; a plain browser User-Agent is accepted.
-    BROWSER_HEADERS: ClassVar[dict[str, str]] = {
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/120 Safari/537.36",
-        "Accept": "*/*",
     }
 
     # ---- fill these in after task 1.16 ---------------------------------
@@ -162,14 +166,19 @@ class OfficialFileConnector(BaseConnector):
         self.last_file = None
 
     def _download(self):
-        resp = self.session.get(self.url, headers=self.BROWSER_HEADERS, timeout=60)
+        resp = self.session.get(self.url, headers=self.HEADERS, timeout=60)
         self.last_endpoint = self.url
         self.last_status = resp.status_code
+        if resp.status_code in (403, 429):
+            raise SourceBlockedError(
+                f"official_file: blocked by CBE (HTTP {resp.status_code}); "
+                "use the manual file fallback (OFFICIAL_FILE_PATH)")
         resp.raise_for_status()
         if not _looks_like_excel(resp.content) and not self.url.lower().endswith(
             ".csv"
         ):
-            raise RuntimeError("download is not an Excel file (blocked page?)")
+            raise SourceBlockedError(
+                "official_file: download is not an Excel file (blocked page?)")
         return resp.content
 
     def fetch(self):
@@ -178,7 +187,19 @@ class OfficialFileConnector(BaseConnector):
         try:
             content = self._download()
             file_name = os.path.basename(self.url.split("?")[0]) or "official_file.bin"
-        except Exception as exc:  # firewall 403, timeout, HTML page instead of file
+        except SourceBlockedError:
+            # Blocked (403/429 or a block page): the manual fallback IS the
+            # answer when the copy exists; otherwise the block must fail the
+            # task for good (no retries against a wall).
+            if self.LOCAL_PATH and os.path.exists(self.LOCAL_PATH):
+                with open(self.LOCAL_PATH, "rb") as f:
+                    content = f.read()
+                file_name = os.path.basename(self.LOCAL_PATH)
+                self.last_endpoint = "local:" + self.LOCAL_PATH
+                self.last_status = None
+            else:
+                raise
+        except Exception as exc:  # transient: timeout, connection error ...
             if not self.LOCAL_PATH or not os.path.exists(self.LOCAL_PATH):
                 raise RuntimeError(
                     f"Official file download failed ({exc}). Download it by hand from "
