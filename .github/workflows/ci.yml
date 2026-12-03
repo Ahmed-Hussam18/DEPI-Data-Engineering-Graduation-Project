@@ -48,4 +48,4 @@ jobs:
             -v "${{ github.workspace }}:/opt/airflow" \
             -w /opt/airflow \
             --entrypoint bash depi-airflow-tests \
-            -lc "python -m pip install --user --no-cache-dir pytest && python -c 'import airflow, requests; print(\"Airflow\", airflow.__version__, \"requests\", requests.__version__)' && PYTHONPATH=/opt/airflow python -m pytest -q -p no:cacheprovider tests/test_captcha_retry.py"
+            -lc "python -m pip install --no-cache-dir pytest && python -c 'import airflow, requests; print(\"Airflow\", airflow.__version__, \"requests\", requests.__version__)' && PYTHONPATH=/opt/airflow python -m pytest -q -p no:cacheprovider tests/test_captcha_retry.py"
