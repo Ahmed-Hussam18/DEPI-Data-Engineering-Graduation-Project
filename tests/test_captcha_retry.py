@@ -9,6 +9,7 @@ before transform/load may run. All connector tests use fakes; no live request
 is made.
 """
 from datetime import timedelta
+from typing import ClassVar
 
 import pytest
 
@@ -202,8 +203,13 @@ def test_plain_error_is_not_converted_keeps_retry_policy():
 
 
 class _FakePartialConnector:
-    failed = [{"product_id": "6896", "url": "https://example.test/6896",
-               "error": "timeout"}]
+    failed: ClassVar[list[dict[str, str]]] = [
+        {
+            "product_id": "6896",
+            "url": "https://example.test/6896",
+            "error": "timeout",
+        }
+    ]
 
     def run(self, store=True):
         return ([{"product_id": "6565"}], [])
