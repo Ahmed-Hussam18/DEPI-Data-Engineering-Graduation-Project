@@ -58,12 +58,15 @@ All published ports are bound to `127.0.0.1` (local development only - nothing i
 
 ### Optional: Demo Failover mode
 
-An isolated, read-only demo PostgreSQL database can serve reads when the primary PostgreSQL is unavailable. It is **disabled by default** and requires BOTH of the following:
+An isolated, read-only demo PostgreSQL database can serve reads when the primary PostgreSQL is unavailable. It is **disabled by default**. To enable FastAPI failover to the bundled demo database, use both settings:
 
 1. The Compose profile `demo-failover` - it creates and starts the `demo-postgres` container.
 2. `DEMO_DB_HOST=demo-postgres` in `.env` - it makes the FastAPI add the demo database as a fallback target. Without it the API talks to the primary only, even when the demo container is running.
 
-To enable it:
+With only the profile enabled, HAProxy can route Grafana to the demo on a primary
+TCP failure. FastAPI continues to read from the primary unless `DEMO_DB_HOST` is set.
+
+To enable failover for both FastAPI and Grafana:
 
 1. Obtain `eco_real_backup.dump` through the team's approved private channel ([team Drive folder](https://drive.google.com/drive/folders/1O-u_dPB6MqnOICOzNCt_DY_t5YcwQLYS?usp=drive_link)) and place it at the configured `DEMO_BACKUP_PATH` (default `./backups/eco_real_backup.dump`). The binary is intentionally excluded from Git.
 2. Verify the archive - the demo database checks the exact size and SHA-256 before restoring and fails closed on a mismatch:

@@ -40,12 +40,15 @@ Expected size: `1309340` bytes.
 
 The binary dump is intentionally ignored by Git. Do not commit it.
 
-### 2. Activate both switches
+### 2. Configure Grafana and FastAPI failover
 
-Both settings are required - either one alone is not enough:
+FastAPI needs both settings to fall back to the bundled demo database:
 
 - **Compose profile `demo-failover`** creates and starts the `demo-postgres` container (with its own `demo-pgdata` volume).
 - **`DEMO_DB_HOST=demo-postgres` in `.env`** makes the FastAPI add the demo database as a fallback target. Without it the API keeps talking to the primary only, even when the demo container is running.
+
+With only the profile enabled, HAProxy can use the demo as Grafana’s TCP
+backup. FastAPI continues to read from the primary unless `DEMO_DB_HOST` is set.
 
 Then start:
 
@@ -57,11 +60,21 @@ Invoke-RestMethod http://localhost:8000/health
 
 On first start, `demo-postgres` verifies the mounted dump's exact size and SHA-256 before running `pg_restore`, into its own persistent `demo-pgdata` volume - never the primary `pgdata` volume. A missing or mismatched dump makes the demo initialization fail closed (the backup bind mount uses `create_host_path: false`, so Docker does not silently create a directory for a missing file). The demo service is not published to a host port, and Compose considers it healthy only after the read-only `reader` account can query `serving.v_latest_prices`.
 
-Unlike earlier versions, `api` and `db-router` no longer depend on `demo-postgres`: a failed or incomplete demo restore does not prevent the rest of the stack from starting - it only leaves the demo target unavailable.
+The `api` and `db-router` can start independently of the demo restore.
+Compose reports the demo’s SQL readiness, while HAProxy uses its own TCP
+checks to decide whether the demo backend can receive traffic.
 
 ### 3. Verify automatic failover safely
 
 This test stops only the primary PostgreSQL container. It does not delete or reset any volume.
+
+Check the demo’s SQL readiness before stopping the primary:
+
+```powershell
+docker compose --profile demo-failover ps demo-postgres
+```
+
+Continue only once `demo-postgres` shows `healthy`.
 
 ```powershell
 docker compose stop postgres
@@ -77,7 +90,7 @@ Expected health response while primary is stopped:
 - `primary_available = false`
 - `demo_fallback_available = true`
 
-The API endpoints return rows from the verified demo snapshot. Grafana uses `db-router:5432`; HAProxy checks PostgreSQL TCP availability every 2 seconds and selects the `backup` server after the primary has two failed checks. The demo target is gated by its SQL/view healthcheck.
+The API endpoints return rows from the verified demo snapshot. Grafana uses `db-router:5432`; HAProxy checks PostgreSQL TCP availability every 2 seconds and selects the `backup` server after the primary has two failed checks. HAProxy can select the demo as soon as its TCP checks pass.
 
 Bring the primary back:
 
@@ -144,7 +157,7 @@ curl.exe -i http://localhost:8000/prices/latest
 ### 6. Two separate failover mechanisms
 
 - **FastAPI application-level fallback:** per read, tries the primary then the demo target, switching only on availability failures (section 4). It is enabled by `DEMO_DB_HOST`.
-- **HAProxy TCP routing (Grafana):** `db-router` prefers the primary PostgreSQL server and uses the demo server as a TCP `backup`. It checks TCP availability (`inter 2s fall 2 rise 2`). A TCP check cannot detect SQL-level problems such as a missing view or a permission error while the server still accepts connections - that gap is covered by the SQL-level healthcheck on the demo container itself, and a schema-level problem on the primary may need manual Grafana datasource failover.
+- **HAProxy TCP routing (Grafana):** `db-router` prefers the primary PostgreSQL server and uses the demo server as a TCP `backup`. It checks TCP availability (`inter 2s fall 2 rise 2`). Compose separately checks whether the demo reader can query the serving view. HAProxy does not use that status, so it can send Grafana connections to a TCP-reachable backend even when a view is missing or a query fails. A schema-level problem on the primary may need manual Grafana datasource failover.
 
 This is **not database replication**: the demo database is a frozen snapshot restored once from the backup, and the primary keeps accepting writes. Airflow remains connected directly to the primary and never writes into the demo database.
 
