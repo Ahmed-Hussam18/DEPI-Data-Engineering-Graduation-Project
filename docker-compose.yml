@@ -28,6 +28,9 @@ x-airflow-common: &airflow-common
     - ./dags:/opt/airflow/dags
     - ./src:/opt/airflow/src
     - ./sql:/opt/airflow/sql:ro
+    # Maintenance scripts (e.g. scripts/backfill_fx_gold.py) run inside the
+    # scheduler container with its existing Airflow DB connection.
+    - ./scripts:/opt/airflow/scripts:ro
     - ./data/raw_files:/opt/airflow/data/raw_files
     - airflow-logs:/opt/airflow/logs
   depends_on:

@@ -33,6 +33,11 @@ More detail: [warehouse](docs/warehouse.md), [Airflow and quality](docs/r4_airfl
 
 Requirements: Docker Desktop and Git.
 
+> **New team member?** Follow the full walkthrough in
+> **[docs/TEAM_SETUP.md](docs/TEAM_SETUP.md)** — first-time setup, how to
+> populate every source with real data (including the resumable FX/gold
+> history backfill), and a read-only validation checklist.
+
 The default setup needs **no private backup**: the normal stack (primary PostgreSQL, FastAPI, HAProxy, Grafana and Airflow) starts without `demo-postgres`, and the API reads from the primary database only.
 
 ```powershell
