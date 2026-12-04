@@ -193,6 +193,55 @@ Checked in Docker from an empty database with the `metro_daily` DAG (real scrape
 - `serving.v_basket_index`: still empty, because product 1671 again has no price (14 prices out of 15). The index starts on the first day on which all 15 products have a price.
 - Across all three `metro_daily` runs so far (two scheduled, one manual), `raw.html_pages` holds 45 rows (source=`static_site`), `staging.products` holds 15 rows, `staging.prices_clean` holds 28 rows. The `transform` task of the manual run (`manual__2026-11-30T18:58:17+00:00`) finished `success` (18:58:54 -> 18:58:56), and every task of that run (`start_run`, `extract_and_validate`, `quality_gate`, `transform`, `load`, `post_load_checks`, `finish_run`) was `success`.
 
+### Basket replacement (2026-12-04, team agreement)
+
+Product **1671** (Domty Feta Cheese Tetra Pack, 500 g) was long-term out of
+stock (its page answered HTTP 200 with a listed price but
+`product:availability = "out of stock"`, so staging kept the product row and
+never wrote a price row). That left the basket with 14 of 15 prices on every
+observed day, so `serving.v_basket_index` had no complete basket day and
+returned no rows (see the historical notes above — they are preserved as
+evidence of the pre-replacement state).
+
+By team agreement on **2026-12-04** the basket slot "white cheese" was
+replaced: product **2895** (Feta Cheese - 1Kg, category "Egyptian Soft
+Cheese", listed at 119.99 EGP with a 134.99 EGP old price) is now in the
+fixed basket. The replacement page was verified once on 2026-12-04 with the
+project's own polite collection settings (one HTTP request,
+`EcoPlatformBot/1.0 (student project)`, no retries or evasions): HTTP 200,
+ID 2895, `og:title`/breadcrumbs present, meta price 119.99 EGP matching the
+visible price, `availability = "in stock"`, and the 1Kg size parsed into
+`unit_price` per kg. The owner confirmed the written Metro permission covers
+the added URL (details retained internally, not published).
+
+Implications for the index:
+
+- `dwh.basket_weights` keeps exactly 15 rows: 1671 was replaced in place by
+  2895 (equal weights kept, 1/15 each).
+- The index has **no historical values to rebase**: it was empty, so the
+  series simply starts on the first day on which all 15 products (now with
+  2895) have prices. That first day becomes the `base_date` and its
+  `index_value` is 100.00 by construction. The index must not reuse 1671's
+  (nonexistent) price history — and it does not.
+- Nothing was deleted: 1671's raw pages, staging product row and
+  `dim_product` SCD2 entry stay as history; it simply no longer receives new
+  observations.
+
+#### Upgrade an existing primary database
+
+After updating the checkout, run the migration against the existing primary
+before the first Metro run with the new basket:
+
+```sh
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /sql/migrations/2026-12-04_replace_white_cheese.sql'
+```
+
+The migration transfers the old slot weight to 2895 in a transaction. It also
+repairs a basket containing both IDs after a seed rerun. It checks that the
+result has 15 products and leaves an already migrated basket intact. Fresh
+databases get the replacement from the seed. Wait for the next successful
+Metro load to bring in prices for 2895.
+
 ### Still to verify
 
 The index over several days of real prices, and `v_rejected_summary` with real rejected records (`tests/integration/run_rejected_check.py` covers this: it runs on the database of the running stack, inserts a temporary bad page into `raw.html_pages` and deletes it afterwards, but it leaves an `integration_test` run in `ops.pipeline_runs` and the rejected row in `ops.records_rejected`, so use it on a dev database only).
