@@ -47,6 +47,7 @@ class FxGoldConnector(BaseConnector):
 
     def fetch(self):
         last_error = None
+        attempts = []   # (url, exception) per failed endpoint, in request order
         for template in self.URLS:
             url = template.format(date=self.date)
             try:
@@ -59,7 +60,14 @@ class FxGoldConnector(BaseConnector):
                 return data
             except (requests.RequestException, ValueError) as exc:
                 last_error = exc  # try the fallback URL
-        raise RuntimeError(f"FX/Gold: all endpoints failed: {last_error}")
+                attempts.append((url, exc))
+        error = RuntimeError(f"FX/Gold: all endpoints failed: {last_error}")
+        # Keep every endpoint's own failure (status/network/shape) so callers
+        # can distinguish "the date does not exist (404 on BOTH endpoints)"
+        # from transient or other errors - without changing the raised type
+        # or message that the DAG pipeline has always seen.
+        error.attempts = attempts
+        raise error
 
     @staticmethod
     def _check_shape(data):

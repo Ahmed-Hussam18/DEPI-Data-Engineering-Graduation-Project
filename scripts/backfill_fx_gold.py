@@ -88,13 +88,23 @@ def scan_stored_dates(rows, connector=None):
     return complete, incomplete, malformed
 
 
-def is_unavailable(error_text):
-    """True only for a genuine source 404 (the date does not exist there).
+def is_unavailable(error):
+    """True only when BOTH endpoints returned a genuine HTTP 404.
 
-    Network timeouts, connection errors, malformed JSON and every other
-    failure are NOT unavailable dates - they must be reported as failed.
+    The connector records each endpoint's own failure on the raised error
+    (``error.attempts``). A date is unavailable only when every attempted
+    endpoint failed with HTTP status 404 - the date does not exist in the
+    source. Mixed outcomes (404 + timeout, 404 + 503, 503 + 404), network
+    errors, malformed payloads and any legacy error without per-endpoint
+    detail are NOT unavailable: they are reported as failed.
     """
-    return "404" in (error_text or "")
+    attempts = getattr(error, "attempts", None)
+    if not attempts or len(attempts) != len(FxGoldConnector.URLS):
+        return False
+    return all(
+        getattr(getattr(exc, "response", None), "status_code", None) == 404
+        for _url, exc in attempts
+    )
 
 
 def main(start, end):
@@ -110,11 +120,10 @@ def main(start, end):
             try:
                 raw = connector.fetch()
             except RuntimeError as exc:
-                error_text = str(exc)
-                if is_unavailable(error_text):
+                if is_unavailable(exc):
                     unavailable.append(iso)
                 else:
-                    failed.append((iso, error_text[:200]))
+                    failed.append((iso, str(exc)[:200]))
                 time.sleep(DELAY_SECONDS)
                 day += timedelta(days=1)
                 continue
