@@ -134,11 +134,33 @@ Rule (implemented in `validate()`): the price is read from the meta tag; when it
 | 10 | Salt | 6563 | Cooks Iodized Table Salt | 700 g | 15.99 | |
 | 11 | Milk | 25799 | Labanita Full Cream Milk Tetra | 1 L | 54.00 | |
 | 12 | Tuna | 4226 | California Garden Solid Tuna | 185 g | 82.99 | The page description says it is packed in sunflower oil |
-| 13 | White cheese | 1671 | Domty Feta Cheese Tetra Pack | 500 g | 54.99 | |
+| 13 | White cheese | 2895 | Feta Cheese | 1 kg | 119.99 (verified 2026-12-04) | Replaced 1671 (Domty Feta Cheese Tetra Pack, 500 g) by team agreement on 2026-12-04 — 1671 was long-term out of stock |
 | 14 | Chicken | 33084 | Whole Chicken | 1 kg | 164.99 | Listed as a fixed 1 kg pack |
 | 15 | Ghee | 41062 | Alexandria Ghee | 450 g | 291.99 | Tracked instead of cooking oil (see limits) |
 
 This table fixes only which products are tracked. Index weights are decided separately (index view). A product is replaced only by team agreement, because the index compares the same product over time.
+
+### Basket replacement decision (2026-12-04)
+
+Product 1671 (Domty Feta Cheese Tetra Pack, 500 g) was out of stock on every
+collected day (2026-11-26 and 2026-12-04), so the basket never had a complete
+15/15 day and `serving.v_basket_index` returned no rows. By team agreement on
+**2026-12-04** the basket slot was replaced by product **2895** (Feta Cheese
+- 1Kg, same "Egyptian Soft Cheese" category, 1 kg pack). The replacement page
+was verified once on 2026-12-04 with the project's own collection policy
+(one request, `EcoPlatformBot/1.0 (student project)`, no retries or
+evasions): HTTP 200, product ID 2895 in the meta tag and URL, og:title and
+breadcrumbs present, meta price 119.99 EGP agreeing with the visible price
+element, `product:availability = "in stock"`, and the 1Kg size parsed into a
+per-kg `unit_price`. The project owner confirmed that the written Metro
+permission covers adding this URL to the collection scope (the exact scope
+and correspondence stay internal and are not published here). The collection
+scope stays 15 product pages per attempt; nothing else about the schedule,
+delays or safeguards changes. The index has no historical values to rebase -
+it was empty - so the series starts on the first day all 15 products are
+priced, with that day's `index_value` = 100.00. 1671's historical records
+(raw pages, staging product row, `dim_product` SCD2 entry) are kept and are
+not rewritten.
 
 ## Collection Code (fetch, parse, validate)
 

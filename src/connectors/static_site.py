@@ -81,6 +81,11 @@ BLOCKED_STATUSES = (403, 429)
 # them appears in any real page (the plain word "cloudflare" DOES appear in
 # every real page because the site sits behind Cloudflare, so it is never a
 # standalone marker; it only sharpens the "attention required" phrase).
+# 2026-12-04 basket replacement: product 1671 (Domty Feta, long-term out of
+# stock) was replaced by product 2895 (Feta Cheese - 1Kg) by team agreement.
+# The one-time verification fetch of the 2895 page answered HTTP 200 with the
+# normal product metas (og:title, breadcrumbs, price/currency/availability)
+# and no challenge markers; it was fetched outside the scheduled runs.
 CHALLENGE_MARKERS = (
     "cdn-cgi/challenge-platform",   # Cloudflare challenge script path
     "cf-turnstile",                 # Cloudflare Turnstile widget
@@ -127,8 +132,8 @@ BASKET = (
      "url": f"{BASE_URL}/product/Labanita-Full-Cream-Milk-Tetra---1L/25799"},
     {"item": "tuna", "product_id": "4226",
      "url": f"{BASE_URL}/product/California-Garden-Solid-Tuna---185g/4226"},
-    {"item": "white_cheese", "product_id": "1671",
-     "url": f"{BASE_URL}/product/Domty-Feta-Cheese-Tetra-Pack---500g/1671"},
+    {"item": "white_cheese", "product_id": "2895",
+     "url": f"{BASE_URL}/product/Feta-Cheese---1Kg/2895"},
     {"item": "chicken", "product_id": "33084",
      "url": f"{BASE_URL}/product/Whole-Chicken--1Kg/33084"},
     {"item": "ghee", "product_id": "41062",

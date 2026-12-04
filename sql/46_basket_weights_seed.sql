@@ -21,7 +21,9 @@ INSERT INTO dwh.basket_weights (product_id, weight) VALUES
     ('6563',  1),   -- Salt
     ('25799', 1),   -- Milk
     ('4226',  1),   -- Tuna
-    ('1671',  1),   -- White cheese
+    ('2895',  1),   -- Feta cheese (1Kg). Replaces 1671 (Domty Feta 500g) on
+                    --   2026-12-04 by team agreement: 1671 was long-term out
+                    --   of stock, so the index had no complete basket day.
     ('33084', 1),   -- Chicken
     ('41062', 1)    -- Ghee
 ON CONFLICT (product_id) DO NOTHING;
