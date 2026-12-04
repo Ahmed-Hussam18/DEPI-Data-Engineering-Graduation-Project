@@ -62,6 +62,64 @@ services:
       timeout: 5s
       retries: 10
 
+  demo-postgres:
+    image: postgres:16
+    container_name: eco_demo_postgres
+    restart: unless-stopped
+    # Demo Failover is opt-in (task reviewer feedback): the normal stack must
+    # start without the private team backup. Enable explicitly with:
+    #   docker compose --profile demo-failover up -d
+    profiles:
+      - demo-failover
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-eco}
+      READER_PASSWORD: ${READER_PASSWORD}
+      DEMO_BACKUP_FILE: /backups/eco_real_backup.dump
+      DEMO_BACKUP_SHA256: ${DEMO_BACKUP_SHA256:-0E27E508A6CBE4762E4A36601832CA076768DF9BD2904B50F40E413CBC078F98}
+      DEMO_BACKUP_SIZE: ${DEMO_BACKUP_SIZE:-1309340}
+      TZ: Africa/Cairo
+    volumes:
+      - demo-pgdata:/var/lib/postgresql/data
+      - ./docker/demo-postgres/init:/docker-entrypoint-initdb.d:ro
+      # Fail closed when the backup file is missing: create_host_path=false
+      # stops Compose from silently creating a DIRECTORY at the backup path
+      # (the short syntax did exactly that, breaking the first-boot restore).
+      - type: bind
+        source: ${DEMO_BACKUP_PATH:-./backups/eco_real_backup.dump}
+        target: /backups/eco_real_backup.dump
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="${READER_PASSWORD}" psql -h 127.0.0.1 -U reader
+          -d "${POSTGRES_DB}" -v ON_ERROR_STOP=1
+          -c "SELECT 1 FROM serving.v_latest_prices LIMIT 1" >/dev/null
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  db-router:
+    image: haproxy:3.0-alpine
+    container_name: eco_db_router
+    restart: unless-stopped
+    volumes:
+      - ./docker/haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    # No depends_on demo-postgres: HAProxy resolves backends at runtime via
+    # Docker DNS (server-template + resolvers), so the optional demo backend
+    # may be absent without preventing the router (and Grafana) from serving
+    # the primary database.
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 5432"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   airflow-init:
     <<: *airflow-common
     container_name: eco_airflow_init
@@ -122,6 +180,15 @@ services:
       DB_NAME: ${POSTGRES_DB:-eco}
       DB_USER: reader
       DB_PASSWORD: ${READER_PASSWORD}
+      # Demo failover is opt-in: DEMO_DB_HOST must be set (and the
+      # demo-failover profile enabled) for the API to add the demo fallback
+      # target. Unset/empty means the API talks to the primary only.
+      DEMO_DB_HOST: ${DEMO_DB_HOST:-}
+      DEMO_DB_PORT: ${DEMO_DB_PORT:-5432}
+      DEMO_DB_NAME: ${POSTGRES_DB:-eco}
+      DEMO_DB_USER: reader
+      DEMO_DB_PASSWORD: ${READER_PASSWORD}
+      DB_CONNECT_TIMEOUT_SECONDS: 3
     depends_on:
       postgres:
         condition: service_healthy
@@ -152,10 +219,11 @@ services:
       - grafana-data:/var/lib/grafana
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
-      postgres:
+      db-router:
         condition: service_healthy
 
 volumes:
   pgdata:
+  demo-pgdata:
   airflow-logs:
   grafana-data:

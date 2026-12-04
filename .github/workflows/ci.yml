@@ -7,6 +7,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
@@ -23,13 +24,412 @@ jobs:
           python -m pip install -r requirements-dev.txt -r api/requirements.txt
 
       - name: Run Ruff
-        run: ruff check api src/common/raw_store.py src/connectors/official_file.py tests/test_captcha_retry.py tests/test_cleaning.py tests/test_official_cbe_cpi.py
+        run: ruff check api tests/test_demo_failover.py src/common/raw_store.py src/connectors/official_file.py tests/test_captcha_retry.py tests/test_cleaning.py tests/test_official_cbe_cpi.py
+
+      - name: Validate Compose and HAProxy configuration
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          docker run --rm \
+            -v "$PWD/docker/haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" \
+            haproxy:3.0-alpine haproxy -c -f /usr/local/etc/haproxy/haproxy.cfg
+          for script in docker/demo-postgres/init/*.sh; do bash -n "$script"; done
+
+      - name: Exercise automatic failover with Docker
+        timeout-minutes: 6
+        run: |
+          set -Eeuo pipefail
+          export COMPOSE_PROJECT_NAME=demo-failover-ci
+          set -a
+          source .env
+          set +a
+
+          docker run -d --name failover-backup-seed \
+            -e POSTGRES_USER="$POSTGRES_USER" \
+            -e POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+            -e POSTGRES_DB="$POSTGRES_DB" \
+            postgres:16
+          demo_dump="$RUNNER_TEMP/eco_demo_failover_ci.dump"
+          cleanup() {
+            timeout 30s docker compose --profile demo-failover down -v --remove-orphans || true
+            docker rm -f failover-backup-seed >/dev/null 2>&1 || true
+            rm -f "$demo_dump" || true
+          }
+          trap cleanup EXIT
+
+          echo "Waiting for backup seed database..."
+          seed_ready=false
+          for attempt in $(seq 1 30); do
+            if docker exec failover-backup-seed pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"; then
+              seed_ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$seed_ready" != true ]]; then
+            docker logs failover-backup-seed
+            echo "Seed database did not become ready." >&2
+            exit 1
+          fi
+
+          echo "Creating a tiny valid PostgreSQL custom dump for isolated failover testing..."
+          timeout 20s docker exec -i failover-backup-seed psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" <<'SQL'
+          CREATE SCHEMA serving;
+          CREATE VIEW serving.v_latest_prices AS
+            SELECT 'DEMO-1'::text AS product_id, 'static_site'::text AS source, 123.45::numeric AS price;
+          CREATE VIEW serving.v_product_history AS
+            SELECT 'DEMO-1'::text AS product_id, CURRENT_DATE AS price_date,
+                   'static_site'::text AS source, 123.45::numeric AS price;
+          CREATE VIEW serving.v_basket_index AS
+            SELECT CURRENT_DATE AS index_date, 100.00::numeric AS index_value;
+          CREATE VIEW serving.v_pipeline_status AS
+            SELECT 'demo'::text AS source, 'success'::text AS status;
+          SQL
+
+          timeout 20s docker exec failover-backup-seed pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc > "$demo_dump"
+          backup_sha="$(sha256sum "$demo_dump" | awk '{print toupper($1)}')"
+          backup_size="$(wc -c < "$demo_dump" | tr -d '[:space:]')"
+          export DEMO_BACKUP_PATH="$demo_dump"
+          export DEMO_BACKUP_SHA256="$backup_sha"
+          export DEMO_BACKUP_SIZE="$backup_size"
+          export DEMO_DB_HOST=demo-postgres
+
+          echo "Starting primary and demo PostgreSQL services..."
+          timeout 90s docker compose --profile demo-failover up -d postgres demo-postgres
+          echo "Waiting for the restored demo database health check..."
+          demo_ready=false
+          for attempt in $(seq 1 45); do
+            demo_status="$(timeout 5s docker inspect --format '{{.State.Health.Status}}' eco_demo_postgres 2>/dev/null || true)"
+            if [[ "$demo_status" == "healthy" ]]; then
+              demo_ready=true
+              break
+            fi
+            if [[ "$demo_status" == "unhealthy" ]]; then
+              docker compose ps
+              docker compose logs --no-color demo-postgres
+              echo "Demo database did not pass its reader/view health check." >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          if [[ "$demo_ready" != true ]]; then
+            docker compose ps
+            docker compose logs --no-color demo-postgres
+            echo "Timed out waiting for demo database initialization." >&2
+            exit 1
+          fi
+
+          echo "Starting FastAPI and HAProxy..."
+          timeout 90s docker compose --profile demo-failover up -d --build db-router api
+          echo "Waiting for FastAPI to use the primary database..."
+          primary_ready=false
+          for attempt in $(seq 1 30); do
+            health="$(timeout 5s curl -fsS http://localhost:8000/health || true)"
+            if [[ "$health" == *'"active_database":"primary"'* ]]; then
+              primary_ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$primary_ready" != true ]]; then
+            docker compose ps
+            docker compose logs --no-color api postgres demo-postgres db-router
+            echo "API did not become ready on the primary database." >&2
+            exit 1
+          fi
+
+          echo "Checking X-Data-Source header on primary response..."
+          primary_headers="$(timeout 5s curl -fsS -D - -o /dev/null http://localhost:8000/prices/latest || true)"
+          [[ "${primary_headers,,}" == *"x-data-source: primary"* ]] || {
+            echo "Expected X-Data-Source: primary header on primary response." >&2
+            echo "$primary_headers" | head -20
+            docker compose ps
+            docker compose logs --no-color api postgres
+            exit 1
+          }
+
+          echo "Stopping primary PostgreSQL to exercise fallback..."
+          timeout 20s docker compose stop postgres
+          sleep 6
+          fallback_status="$(timeout 10s curl -sS -o /tmp/fallback-health.json -w '%{http_code}' http://localhost:8000/health || true)"
+          if [[ "$fallback_status" != "200" ]]; then
+            echo "Fallback health endpoint returned HTTP $fallback_status"
+            cat /tmp/fallback-health.json || true
+            docker compose ps
+            docker compose logs --no-color api demo-postgres db-router
+            exit 1
+          fi
+          fallback_health="$(cat /tmp/fallback-health.json)"
+          [[ "$fallback_health" == *'"active_database":"demo_fallback"'* ]]
+          fallback_status="$(timeout 10s curl -sS -o /tmp/fallback-prices.json -w '%{http_code}' http://localhost:8000/prices/latest || true)"
+          if [[ "$fallback_status" != "200" ]]; then
+            echo "Fallback prices endpoint returned HTTP $fallback_status"
+            cat /tmp/fallback-prices.json || true
+            docker compose logs --no-color api demo-postgres db-router
+            exit 1
+          fi
+          fallback_payload="$(cat /tmp/fallback-prices.json)"
+          [[ "$fallback_payload" == *'DEMO-1'* ]]
+
+          echo "Checking X-Data-Source header on fallback response..."
+          fallback_headers="$(timeout 5s curl -fsS -D - -o /dev/null http://localhost:8000/prices/latest || true)"
+          [[ "${fallback_headers,,}" == *"x-data-source: demo_fallback"* ]] || {
+            echo "Expected X-Data-Source: demo_fallback header on fallback response." >&2
+            echo "$fallback_headers" | head -20
+            docker compose ps
+            docker compose logs --no-color api demo-postgres db-router
+            exit 1
+          }
+
+          echo "Confirming direct demo PostgreSQL connectivity..."
+          direct_demo_result="$(timeout 15s docker run --rm --network demo-failover-ci_default \
+            -e PGPASSWORD="$READER_PASSWORD" -e PGCONNECT_TIMEOUT=5 postgres:16 \
+            psql -h demo-postgres -U reader -d "$POSTGRES_DB" -Atc \
+            "SELECT product_id FROM serving.v_latest_prices" 2>&1)" || {
+              echo "$direct_demo_result"
+              docker compose logs --no-color demo-postgres
+              exit 1
+            }
+          [[ "$direct_demo_result" == "DEMO-1" ]]
+
+          echo "Checking Grafana TCP database routing through HAProxy..."
+          router_ready=false
+          for attempt in $(seq 1 15); do
+            router_result="$(timeout 10s docker run --rm --network demo-failover-ci_default \
+              -e PGPASSWORD="$READER_PASSWORD" -e PGCONNECT_TIMEOUT=2 postgres:16 \
+              psql -h db-router -U reader -d "$POSTGRES_DB" -Atc \
+              "SELECT product_id FROM serving.v_latest_prices" 2>&1 || true)"
+            if [[ "$router_result" == "DEMO-1" ]]; then
+              router_ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$router_ready" != true ]]; then
+            echo "HAProxy did not route Grafana's PostgreSQL connection to the demo backup."
+            echo "$router_result"
+            docker compose ps
+            docker compose logs --no-color demo-postgres db-router
+            exit 1
+          fi
+
+          echo "Restarting primary and verifying FastAPI and Grafana return to primary..."
+          timeout 20s docker compose start postgres
+          primary_restored=false
+          for attempt in $(seq 1 30); do
+            health="$(timeout 5s curl -fsS http://localhost:8000/health || true)"
+            if [[ "$health" == *'"active_database":"primary"'* ]]; then
+              primary_restored=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$primary_restored" != true ]]; then
+            docker compose ps
+            docker compose logs --no-color api postgres demo-postgres db-router
+            echo "API did not return to the primary database." >&2
+            exit 1
+          fi
+
+          primary_ip="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' eco_postgres)"
+          router_primary=false
+          for attempt in $(seq 1 15); do
+            router_ip="$(timeout 10s docker run --rm --network demo-failover-ci_default \
+              -e PGPASSWORD="$READER_PASSWORD" -e PGCONNECT_TIMEOUT=5 postgres:16 \
+              psql -h db-router -U reader -d "$POSTGRES_DB" -Atc \
+              "SELECT host(inet_server_addr())" 2>/dev/null || true)"
+            if [[ "$router_ip" == "$primary_ip" ]]; then
+              router_primary=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$router_primary" != true ]]; then
+            echo "HAProxy did not return Grafana's PostgreSQL connections to primary ($primary_ip); observed $router_ip."
+            docker compose logs --no-color postgres demo-postgres db-router
+            exit 1
+          fi
+
+          echo "Testing total database failure (both stopped) => HTTP 503..."
+          timeout 20s docker compose stop demo-postgres postgres
+          sleep 3
+          total_status="$(timeout 10s curl -sS -o /tmp/total-fail.json -w '%{http_code}' http://localhost:8000/prices/latest || true)"
+          if [[ "$total_status" != "503" ]]; then
+            echo "Expected HTTP 503 with both databases stopped, got HTTP $total_status" >&2
+            docker compose ps
+            docker compose logs --no-color api
+            exit 1
+          fi
+          echo "Total database failure correctly returned HTTP 503."
+
+          echo "Recovering from total failure..."
+          timeout 20s docker compose start demo-postgres postgres
+          recovered=false
+          for attempt in $(seq 1 30); do
+            health="$(timeout 5s curl -fsS http://localhost:8000/health || true)"
+            if [[ "$health" == *'"active_database":"primary"'* ]]; then
+              recovered=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$recovered" != true ]]; then
+            echo "API did not recover after restoring both databases." >&2
+            docker compose ps
+            docker compose logs --no-color api postgres demo-postgres
+            exit 1
+          fi
+          echo "Recovery verified: API reports primary active again."
 
       - name: Compile project source and DAGs
         run: python -m compileall -q src dags tests
 
       - name: Run tests
         run: pytest
+
+  fresh-checkout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      COMPOSE_PROJECT_NAME: fresh-checkout-ci
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate default configuration without private backup
+        run: |
+          echo "Verifying no private backup file exists..."
+          if [[ -f backups/eco_real_backup.dump ]]; then
+            echo "FAIL: private backup file should not exist in a fresh checkout." >&2
+            exit 1
+          fi
+          echo "Confirmed: no private backup file."
+
+          echo "Validating compose config without the private dump..."
+          cp .env.example .env
+          docker compose config --quiet
+          echo "Compose config validated without the private backup."
+
+      - name: Start and verify the normal stack
+        timeout-minutes: 8
+        run: |
+          set -Eeuo pipefail
+          set -a
+          source .env
+          set +a
+
+          echo "Starting the normal stack (postgres, api, db-router, grafana)..."
+          timeout 180s docker compose up -d --build postgres api db-router grafana
+
+          echo "Waiting for PostgreSQL to become healthy..."
+          pg_ready=false
+          for attempt in $(seq 1 45); do
+            pg_container_id="$(docker compose ps -q postgres)"
+            pg_status=""
+            if [[ -n "$pg_container_id" ]]; then
+              pg_status="$(docker inspect --format '{{.State.Health.Status}}' "$pg_container_id" 2>/dev/null || true)"
+            fi
+            if [[ "$pg_status" == "healthy" ]]; then
+              pg_ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$pg_ready" != true ]]; then
+            docker compose ps
+            docker compose logs --no-color postgres
+            echo "PostgreSQL did not become healthy." >&2
+            exit 1
+          fi
+
+          echo "Waiting for FastAPI to become healthy..."
+          api_ready=false
+          for attempt in $(seq 1 45); do
+            api_container_id="$(docker compose ps -q api)"
+            api_status=""
+            if [[ -n "$api_container_id" ]]; then
+              api_status="$(docker inspect --format '{{.State.Health.Status}}' "$api_container_id" 2>/dev/null || true)"
+            fi
+            if [[ "$api_status" == "healthy" ]]; then
+              api_ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$api_ready" != true ]]; then
+            docker compose ps
+            docker compose logs --no-color api
+            echo "FastAPI did not become healthy." >&2
+            exit 1
+          fi
+
+          echo "Verifying /health reports primary..."
+          health="$(timeout 10s curl -fsS http://localhost:8000/health || true)"
+          [[ "$health" == *'"active_database":"primary"'* ]] || {
+            echo "Expected active_database=primary in /health." >&2
+            echo "$health" | head -5
+            docker compose logs --no-color api
+            exit 1
+          }
+
+          echo "Verifying /prices/latest returns HTTP 200..."
+          prices_code="$(timeout 10s curl -sS -o /tmp/fresh-prices.json -w '%{http_code}' http://localhost:8000/prices/latest || true)"
+          [[ "$prices_code" == "200" ]] || {
+            echo "Expected HTTP 200 from /prices/latest." >&2
+            docker compose logs --no-color api
+            exit 1
+          }
+
+          echo "Verifying x-data-source: primary header..."
+          source_header="$(timeout 10s curl -fsS -D - -o /dev/null http://localhost:8000/prices/latest || true)"
+          [[ "${source_header,,}" == *"x-data-source: primary"* ]] || {
+            echo "Expected x-data-source: primary header." >&2
+            echo "$source_header" | head -20
+            exit 1
+          }
+
+          echo "Verifying Grafana health..."
+          grafana_status="$(timeout 10s curl -sS -o /dev/null -w '%{http_code}' http://localhost:3000/api/health || true)"
+          [[ "$grafana_status" == "200" ]] || {
+            echo "Expected Grafana /api/health to return 200." >&2
+            docker compose logs --no-color grafana
+            exit 1
+          }
+
+          echo "Verifying HAProxy routes to primary..."
+          router_ready=false
+          for attempt in $(seq 1 15); do
+            router_result="$(timeout 10s docker run --rm --network fresh-checkout-ci_default \
+              -e PGPASSWORD="$READER_PASSWORD" -e PGCONNECT_TIMEOUT=5 postgres:16 \
+              psql -h db-router -U reader -d "$POSTGRES_DB" -Atc \
+              "SELECT count(*) FROM serving.v_latest_prices" 2>&1 || true)"
+            if [[ "$router_result" == "0" ]]; then
+              router_ready=true
+              break
+            fi
+            sleep 2
+          done
+          [[ "$router_ready" == true ]] || {
+            echo "HAProxy did not route to the primary database." >&2
+            docker compose logs --no-color db-router
+            exit 1
+          }
+
+          echo "Verifying demo-postgres was NOT started..."
+          demo_running="$(docker ps -q --filter "label=com.docker.compose.project=fresh-checkout-ci" --filter "label=com.docker.compose.service=demo-postgres")"
+          [[ -z "$demo_running" ]] || {
+            echo "FAIL: demo-postgres should not be running in default mode." >&2
+            docker compose ps
+            exit 1
+          }
+
+          echo "Fresh checkout verified: normal stack works without the private backup."
+
+      - name: Cleanup fresh checkout Compose project
+        if: always()
+        run: |
+          docker compose down -v --remove-orphans || true
 
   airflow-tests:
     runs-on: ubuntu-latest

@@ -33,12 +33,20 @@ More detail: [warehouse](docs/warehouse.md), [Airflow and quality](docs/r4_airfl
 
 Requirements: Docker Desktop and Git.
 
-```bash
+The project includes an isolated demo PostgreSQL database for automatic read failover. Before the first start, download `eco_real_backup.dump` from the [team Google Drive folder](https://drive.google.com/drive/folders/1O-u_dPB6MqnOICOzNCt_DY_t5YcwQLYS?usp=drive_link) and place it at `backups/eco_real_backup.dump`. The binary file is intentionally excluded from Git.
+
+```powershell
 git clone https://github.com/Ali-Ahmed-Farag/DEPI-Data-Engineering-Graduation-Project.git
 cd DEPI-Data-Engineering-Graduation-Project
-cp .env.example .env
+New-Item -ItemType Directory -Force backups | Out-Null
+# Download eco_real_backup.dump from the team Drive folder into .\backups
+Get-FileHash .\backups\eco_real_backup.dump -Algorithm SHA256
+(Get-Item .\backups\eco_real_backup.dump).Length
+Copy-Item .env.example .env
 docker compose up -d --build
 ```
+
+The expected dump SHA-256 is `0E27E508A6CBE4762E4A36601832CA076768DF9BD2904B50F40E413CBC078F98` and its expected size is `1,309,340` bytes. The demo database verifies both before restoring the archive into its own `demo-pgdata` volume. See [Demo backup and automatic failover](docs/demo_failover.md) for the recovery test and operational boundaries.
 
 Wait about 2 minutes, then check `docker compose ps`. All services should be running (`airflow-init` exits with code 0, which is normal).
 
@@ -93,7 +101,7 @@ API endpoints (see `/docs` for the interactive page):
 
 | Endpoint | Returns |
 |---|---|
-| `GET /health` | Service status |
+| `GET /health` | Service and active database status (primary or demo fallback) |
 | `GET /prices/latest` | Latest price of every product per source |
 | `GET /products/{product_id}/history` | Price history of one product |
 | `GET /index` | Basket price index by date |

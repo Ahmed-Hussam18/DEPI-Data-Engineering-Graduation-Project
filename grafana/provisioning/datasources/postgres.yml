@@ -5,7 +5,7 @@ datasources:
     uid: eco-postgres
     type: postgres
     access: proxy
-    url: postgres:5432
+    url: db-router:5432
     user: reader
     secureJsonData:
       password: $READER_PASSWORD
