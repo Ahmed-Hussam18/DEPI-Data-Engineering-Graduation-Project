@@ -14,6 +14,7 @@ from decimal import Decimal
 
 from src.common import cleaning
 from src.connectors.static_site import BASE_URL, BASKET, StaticSiteConnector
+from src.transform.static_site_staging import build_static_site_staging
 
 SEED_SQL = os.path.join(
     os.path.dirname(__file__), "..", "sql", "46_basket_weights_seed.sql")
@@ -108,7 +109,7 @@ def test_replacement_page_parses_and_validates():
     assert row["observed_at"] == FIXED_TIME
 
 
-def test_replacement_page_out_of_stock_variant_is_rejected_not_valid():
+def test_replacement_page_without_a_price_is_rejected():
     """A missing price on the replacement page must fail the basket's
     all-or-nothing validation, exactly like any other basket product."""
     connector = StaticSiteConnector(session=None)
@@ -121,6 +122,20 @@ def test_replacement_page_out_of_stock_variant_is_rejected_not_valid():
     valid, rejected = connector.validate([row])
     assert valid == [] and len(rejected) == 1
     assert "price" in rejected[0]["reason"]
+
+
+def test_out_of_stock_replacement_with_visible_price_is_skipped_in_staging():
+    page = feta_page()
+    page["html"] = page["html"].replace('content="in stock"', 'content="out of stock"')
+    page["collected_at"] = FIXED_TIME
+
+    prices, products, rejected, skipped = build_static_site_staging([page])
+
+    assert prices == []
+    assert [product["product_id"] for product in products] == ["2895"]
+    assert rejected == []
+    assert len(skipped) == 1
+    assert skipped[0]["reason"] == "out of stock: price not staged"
 
 
 def test_replacement_timestamp_is_cairo_local_date():

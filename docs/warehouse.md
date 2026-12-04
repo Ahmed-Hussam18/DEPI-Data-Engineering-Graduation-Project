@@ -227,6 +227,21 @@ Implications for the index:
   `dim_product` SCD2 entry stay as history; it simply no longer receives new
   observations.
 
+#### Upgrade an existing primary database
+
+After updating the checkout, run the migration against the existing primary
+before the first Metro run with the new basket:
+
+```sh
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /sql/migrations/2026-12-04_replace_white_cheese.sql'
+```
+
+The migration transfers the old slot weight to 2895 in a transaction. It also
+repairs a basket containing both IDs after a seed rerun. It checks that the
+result has 15 products and leaves an already migrated basket intact. Fresh
+databases get the replacement from the seed. Wait for the next successful
+Metro load to bring in prices for 2895.
+
 ### Still to verify
 
 The index over several days of real prices, and `v_rejected_summary` with real rejected records (`tests/integration/run_rejected_check.py` covers this: it runs on the database of the running stack, inserts a temporary bad page into `raw.html_pages` and deletes it afterwards, but it leaves an `integration_test` run in `ops.pipeline_runs` and the rejected row in `ops.records_rejected`, so use it on a dev database only).
