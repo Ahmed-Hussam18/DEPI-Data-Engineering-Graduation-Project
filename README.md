@@ -33,20 +33,17 @@ More detail: [warehouse](docs/warehouse.md), [Airflow and quality](docs/r4_airfl
 
 Requirements: Docker Desktop and Git.
 
-The project includes an isolated demo PostgreSQL database for automatic read failover. Before the first start, download `eco_real_backup.dump` from the [team Google Drive folder](https://drive.google.com/drive/folders/1O-u_dPB6MqnOICOzNCt_DY_t5YcwQLYS?usp=drive_link) and place it at `backups/eco_real_backup.dump`. The binary file is intentionally excluded from Git.
+The default setup needs **no private backup**: the normal stack (primary PostgreSQL, FastAPI, HAProxy, Grafana and Airflow) starts without `demo-postgres`, and the API reads from the primary database only.
 
 ```powershell
 git clone https://github.com/Ali-Ahmed-Farag/DEPI-Data-Engineering-Graduation-Project.git
 cd DEPI-Data-Engineering-Graduation-Project
-New-Item -ItemType Directory -Force backups | Out-Null
-# Download eco_real_backup.dump from the team Drive folder into .\backups
-Get-FileHash .\backups\eco_real_backup.dump -Algorithm SHA256
-(Get-Item .\backups\eco_real_backup.dump).Length
 Copy-Item .env.example .env
 docker compose up -d --build
+docker compose ps
 ```
 
-The expected dump SHA-256 is `0E27E508A6CBE4762E4A36601832CA076768DF9BD2904B50F40E413CBC078F98` and its expected size is `1,309,340` bytes. The demo database verifies both before restoring the archive into its own `demo-pgdata` volume. See [Demo backup and automatic failover](docs/demo_failover.md) for the recovery test and operational boundaries.
+No `eco_real_backup.dump` download is required and no backups directory is created: `demo-postgres` is behind the optional `demo-failover` Compose profile, so it is not started in the default configuration. The API health response reports `active_database = primary`.
 
 Wait about 2 minutes, then check `docker compose ps`. All services should be running (`airflow-init` exits with code 0, which is normal).
 
@@ -58,6 +55,38 @@ Wait about 2 minutes, then check `docker compose ps`. All services should be run
 | Postgres | localhost:5432 |
 
 All published ports are bound to `127.0.0.1` (local development only - nothing is reachable from other machines; service-to-service traffic uses the internal Docker network). This is a development configuration, not a production-hardened deployment. Logins come from `.env` (git-ignored; copy `.env.example` and change every value). The database schema is created automatically on first start. Grafana loads the dashboards from `grafana/dashboards/` automatically.
+
+### Optional: Demo Failover mode
+
+An isolated, read-only demo PostgreSQL database can serve reads when the primary PostgreSQL is unavailable. It is **disabled by default**. To enable FastAPI failover to the bundled demo database, use both settings:
+
+1. The Compose profile `demo-failover` - it creates and starts the `demo-postgres` container.
+2. `DEMO_DB_HOST=demo-postgres` in `.env` - it makes the FastAPI add the demo database as a fallback target. Without it the API talks to the primary only, even when the demo container is running.
+
+With only the profile enabled, HAProxy can route Grafana to the demo on a primary
+TCP failure. FastAPI continues to read from the primary unless `DEMO_DB_HOST` is set.
+
+To enable failover for both FastAPI and Grafana:
+
+1. Obtain `eco_real_backup.dump` through the team's approved private channel ([team Drive folder](https://drive.google.com/drive/folders/1O-u_dPB6MqnOICOzNCt_DY_t5YcwQLYS?usp=drive_link)) and place it at the configured `DEMO_BACKUP_PATH` (default `./backups/eco_real_backup.dump`). The binary is intentionally excluded from Git.
+2. Verify the archive - the demo database checks the exact size and SHA-256 before restoring and fails closed on a mismatch:
+
+   ```powershell
+   Get-FileHash .\backups\eco_real_backup.dump -Algorithm SHA256
+   (Get-Item .\backups\eco_real_backup.dump).Length
+   ```
+
+   Expected SHA-256: `0E27E508A6CBE4762E4A36601832CA076768DF9BD2904B50F40E413CBC078F98` - expected size: `1,309,340` bytes.
+3. In `.env`, uncomment `DEMO_DB_HOST=demo-postgres`.
+4. Start the stack with the profile:
+
+   ```powershell
+   docker compose --profile demo-failover up -d --build
+   ```
+
+The demo database is a **frozen snapshot** restored once into its own `demo-pgdata` volume - it is not replication - and Airflow stays on the primary. Successful data responses carry an `X-Data-Source` header: `primary` or `demo_fallback`. See [Demo backup and automatic failover](docs/demo_failover.md) for the recovery test, the fallback error classification and operational boundaries.
+
+To return to default mode safely: stop and remove the running containers with `docker compose --profile demo-failover down` (volumes are kept, so the demo snapshot survives), comment `DEMO_DB_HOST` out again in `.env`, then start normally with `docker compose up -d --build`. Omitting the profile only excludes `demo-postgres` from a new `up` - an already-running demo container keeps running until it is stopped or removed.
 
 ### Turn on the schedules
 
@@ -101,11 +130,13 @@ API endpoints (see `/docs` for the interactive page):
 
 | Endpoint | Returns |
 |---|---|
-| `GET /health` | Service and active database status (primary or demo fallback) |
+| `GET /health` | Service and active database status (primary or demo fallback), in the JSON body |
 | `GET /prices/latest` | Latest price of every product per source |
 | `GET /products/{product_id}/history` | Price history of one product |
 | `GET /index` | Basket price index by date |
 | `GET /pipeline/status` | Latest status of each pipeline |
+
+Successful responses from the four data endpoints carry an `X-Data-Source` header (`primary` or `demo_fallback`) showing which database served the request.
 
 ## Basket index
 
